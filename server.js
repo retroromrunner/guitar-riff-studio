@@ -20,9 +20,11 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
+  '.wav': 'audio/wav',
 };
 
 const PRESETS = ['clean', 'overdrive', 'distortion', 'bass'];
+const ENGINES = ['procedural', 'sample'];
 const TIME_SIGNATURES = ['4/4', '3/4', '6/8'];
 const ALLOWED_DURATIONS = [0.25, 0.5, 1, 2];
 const ARTICULATIONS = ['normal', 'palmMute', 'hammerOn', 'pullOff', 'slide'];
@@ -61,6 +63,7 @@ export function sanitizeRiff(input) {
   const soundIn = input.sound && typeof input.sound === 'object' ? input.sound : {};
   const sound = {
     preset: PRESETS.includes(soundIn.preset) ? soundIn.preset : 'clean',
+    engine: ENGINES.includes(soundIn.engine) ? soundIn.engine : 'procedural',
     gain: unit(soundIn.gain, 0.75),
     distortion: unit(soundIn.distortion, 0.3),
     tone: unit(soundIn.tone, 0.65),

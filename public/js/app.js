@@ -10,6 +10,7 @@ import { PlaybackEngine } from './transport.js';
 import { RiffStoreClient, generateId, stripLocal } from './storage.js';
 import { exportMidi } from './midi.js';
 import { encodeWav } from './wav.js';
+import { normalizeEngine } from './samples.js';
 
 const KNOB_KEYS = ['gain', 'distortion', 'tone', 'reverb', 'delay', 'sustain'];
 const PREFS_KEY = 'grs.prefs.v1';
@@ -115,6 +116,7 @@ const els = {
   timesigButtons: $('#timesig-buttons'), timesigHint: $('#timesig-hint'), swingSlider: $('#swing-slider'), swingValue: $('#swing-value'), swingHint: $('#swing-hint'),
   speedSelect: $('#speed-select'), speedHint: $('#speed-hint'),
   presetButtons: $('#preset-buttons'), presetBlurb: $('#preset-blurb'), knobRack: $('#knob-rack'), btnPreviewTone: $('#btn-preview-tone'),
+  engineButtons: $('#engine-buttons'), engineHint: $('#engine-hint'),
   fretReadout: $('#fret-readout'), fretboardWrap: $('#fretboard-wrap'),
   durationButtons: $('#duration-buttons'), autoAdvance: $('#auto-advance'), btnNewStep: $('#btn-new-step'), btnRest: $('#btn-rest'),
   btnInsertStep: $('#btn-insert-step'), btnDeleteStep: $('#btn-delete-step'), btnCopy: $('#btn-copy'), btnPaste: $('#btn-paste'),
@@ -160,6 +162,8 @@ const state = {
   savedRiffs: [],
   libTab: 'examples',
   wavBusy: false,
+  engineStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'unavailable'
+  engineBankLabel: '',
 };
 
 const engine = new PlaybackEngine({
@@ -178,7 +182,7 @@ function blankRiff() {
     timeSignature: '4/4',
     swing: 0,
     key: { root: 'E', scale: 'minorPentatonic', chord: 'none', restrict: false, highlight: true },
-    sound: { preset: 'clean', ...presetDefaults('clean') },
+    sound: { preset: 'clean', ...presetDefaults('clean'), engine: 'procedural' },
     defaultDuration: 0.5,
     steps: [],
   };
@@ -205,7 +209,7 @@ function normalizeRiff(input) {
   const soundIn = src.sound && typeof src.sound === 'object' ? src.sound : {};
   const preset = PRESET_CONFIG[soundIn.preset] ? soundIn.preset : 'clean';
   const defaults = presetDefaults(preset);
-  const sound = { preset };
+  const sound = { preset, engine: normalizeEngine(soundIn.engine) };
   KNOB_KEYS.forEach((k) => { sound[k] = Number.isFinite(Number(soundIn[k])) ? clamp01(Number(soundIn[k])) : defaults[k]; });
   riff.sound = sound;
   if (!ALLOWED_DURATIONS.includes(Number(riff.defaultDuration))) riff.defaultDuration = 0.5;
@@ -394,11 +398,25 @@ function updateKnobUi(key, v) {
   k.output.textContent = `${Math.round(clamp01(v) * 100)}%`;
 }
 
+function engineHintText() {
+  const mode = normalizeEngine(state.riff.sound.engine);
+  if (mode === 'procedural') return 'Procedural synth · physical-model plucks, no downloads';
+  if (state.engineStatus === 'loading') return 'Sample engine · loading CC0 recordings…';
+  if (state.engineStatus === 'ready') return `Sample engine · ${state.engineBankLabel || 'CC0 recordings'} through the same amp`;
+  if (state.engineStatus === 'unavailable') return 'Sample engine · recordings unavailable, falling back to synth';
+  return 'Sample engine · CC0 direct recordings through the same amp';
+}
+
 function renderPresetsAndKnobs() {
   const sound = state.riff.sound;
   $$('#preset-buttons [data-preset]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.preset === sound.preset));
   });
+  const mode = normalizeEngine(sound.engine);
+  $$('#engine-buttons [data-engine]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.engine === mode));
+  });
+  if (els.engineHint) els.engineHint.textContent = engineHintText();
   const cfg = PRESET_CONFIG[sound.preset] || PRESET_CONFIG.clean;
   els.presetBlurb.textContent = cfg.blurb;
   KNOB_KEYS.forEach((key) => {
@@ -1025,7 +1043,7 @@ function pasteSection() {
 // Transport / playback
 // ---------------------------------------------------------------------------
 function buildPlayConfig() {
-  const sound = { preset: state.riff.sound.preset };
+  const sound = { preset: state.riff.sound.preset, engine: normalizeEngine(state.riff.sound.engine) };
   KNOB_KEYS.forEach((k) => { sound[k] = state.riff.sound[k]; });
   return {
     steps: state.riff.steps,
@@ -1137,11 +1155,48 @@ function togglePref(key, enginePatch) {
 
 function selectPreset(presetKey) {
   if (!PRESET_CONFIG[presetKey]) return;
-  state.riff.sound = { preset: presetKey, ...presetDefaults(presetKey) };
+  const mode = normalizeEngine(state.riff.sound.engine);
+  state.riff.sound = { preset: presetKey, ...presetDefaults(presetKey), engine: mode };
   engine.updateSound(presetKey, state.riff.sound);
+  if (mode === 'sample') watchEngineLoad(engine.preloadCurrentSound(presetKey, state.riff.sound));
   markDirty();
   renderPresetsAndKnobs();
   toast(`${PRESET_CONFIG[presetKey].label} loaded — ${PRESET_CONFIG[presetKey].blurb}`, 'info', 2600);
+}
+
+let engineLoadSeq = 0;
+function watchEngineLoad(loadPromise) {
+  const seq = ++engineLoadSeq;
+  state.engineStatus = 'loading';
+  renderPresetsAndKnobs();
+  Promise.resolve(loadPromise).then((bank) => {
+    if (seq !== engineLoadSeq) return;
+    if (normalizeEngine(state.riff.sound.engine) !== 'sample') return;
+    state.engineStatus = bank ? 'ready' : 'unavailable';
+    state.engineBankLabel = bank ? bank.label : '';
+    renderPresetsAndKnobs();
+  }).catch(() => {
+    if (seq !== engineLoadSeq) return;
+    state.engineStatus = 'unavailable';
+    renderPresetsAndKnobs();
+  });
+}
+
+/** Switch between the built-in procedural synth and the optional CC0 samples. */
+function setEngine(engineKey) {
+  const next = normalizeEngine(engineKey);
+  if (normalizeEngine(state.riff.sound.engine) === next) return;
+  state.riff.sound.engine = next;
+  engineLoadSeq++;
+  state.engineStatus = 'idle';
+  state.engineBankLabel = '';
+  markDirty();
+  if (next === 'sample') {
+    watchEngineLoad(engine.preloadCurrentSound(state.riff.sound.preset, state.riff.sound));
+  } else {
+    engine.updateSound(state.riff.sound.preset, state.riff.sound);
+    renderPresetsAndKnobs();
+  }
 }
 
 function applyKnobValue(key, value) {
@@ -1511,6 +1566,12 @@ function bindEvents() {
     const btn = e.target.closest('[data-preset]');
     if (btn) selectPreset(btn.dataset.preset);
   });
+  if (els.engineButtons) {
+    els.engineButtons.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-engine]');
+      if (btn) setEngine(btn.dataset.engine);
+    });
+  }
   KNOB_KEYS.forEach((key) => {
     const input = els.knobs[key].input;
     input.addEventListener('input', () => applyKnobValue(key, input.value));
@@ -1696,6 +1757,7 @@ function init() {
     exportMidiFile, exportWavFile, renderRiffOffline, encodeWav,
     buildTimeline, buildPlayConfig, handlePlayPause, addFretToStep, setDuration, addRest, insertStep, deleteStep,
     copySection, pasteSection, undo, redo, newStep, loadPrefs, applyNoteFeel,
+    setEngine, normalizeEngine,
     version: '1.0.0',
   };
 }

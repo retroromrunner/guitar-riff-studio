@@ -3,10 +3,26 @@
 
 import { buildTimeline } from './timeline.js';
 import { createAmpChain, scheduleClick, presetDefaults, buildPerformancePlan } from './synth.js';
+import { normalizeEngine, preloadSamplesForPreset } from './samples.js';
 
 const LOOKAHEAD_SEC = 0.2;
 const TICK_MS = 25;
 const START_PAD = 0.07;
+
+/** Normalise the many sound shapes passed to the engine. */
+function normalizeSound(configSound) {
+  if (configSound && typeof configSound === 'object' && configSound.params && typeof configSound.params === 'object') {
+    const params = { ...configSound.params };
+    params.engine = normalizeEngine(params.engine ?? configSound.engine);
+    return { preset: configSound.preset || 'clean', params };
+  }
+  if (configSound && typeof configSound === 'object') {
+    const { preset, ...rest } = configSound;
+    rest.engine = normalizeEngine(rest.engine);
+    return { preset: preset || 'clean', params: rest };
+  }
+  return { preset: 'clean', params: { ...presetDefaults('clean'), engine: 'procedural' } };
+}
 
 export class PlaybackEngine {
   constructor(hooks = {}) {
@@ -18,7 +34,7 @@ export class PlaybackEngine {
     this.timer = null;
     this.session = null;
     this.config = null;
-    this.sound = { preset: 'clean', params: presetDefaults('clean') };
+    this.sound = { preset: 'clean', params: { ...presetDefaults('clean'), engine: 'procedural' } };
     this.clickNodes = new Set();
   }
 
@@ -30,7 +46,9 @@ export class PlaybackEngine {
     this.metroBus = this.ctx.createGain();
     this.metroBus.gain.value = 0.85;
     this.metroBus.connect(this.ctx.destination);
-    this.amp = createAmpChain(this.ctx, this.sound.preset, this.sound.params, { destination: this.ctx.destination });
+    this.amp = createAmpChain(this.ctx, this.sound.preset, this.sound.params, {
+      destination: this.ctx.destination, engine: this.sound.params.engine,
+    });
     return this.ctx;
   }
 
@@ -42,23 +60,42 @@ export class PlaybackEngine {
     return ctx;
   }
 
-  /** Update the amp to a new preset / knob settings (also valid while playing). */
+  /**
+   * Update the amp to a new preset / knob settings (also valid while playing).
+   * Returns a promise that settles once sample banks (if any) are decoded.
+   */
   updateSound(preset, params) {
-    this.sound = { preset, params: { ...(params || {}) } };
+    const normalized = normalizeSound({ preset, params });
+    this.sound = normalized;
     if (this.amp) {
       const bpm = this.session ? this.session.timeline.bpm : (this.config?.tempo || 120);
-      this.amp.setParams(preset, this.sound.params);
+      this.amp.setParams(normalized.preset, normalized.params);
       try {
         const delayTime = Math.min(0.9, Math.max(0.1, (60 / bpm) * 0.75));
         this.amp.delay.delayTime.setTargetAtTime(delayTime, this.ctx.currentTime, 0.03);
       } catch { /* ignore */ }
     }
+    if (normalized.params.engine === 'sample' && this.ctx) {
+      return preloadSamplesForPreset(this.ctx, normalized.preset).catch(() => null);
+    }
+    return Promise.resolve(null);
+  }
+
+  /** Make sure the sample bank for the current sound is decoded before playback. */
+  async preloadCurrentSound(preset, params) {
+    const sound = normalizeSound({ preset, params });
+    if (sound.params.engine !== 'sample') return null;
+    const ctx = await this.resumeContext();
+    return preloadSamplesForPreset(ctx, sound.preset).catch(() => null);
   }
 
   /** Preview a single fret note immediately (used when picking notes). */
   async previewNote(midi, durationSec = 0.55, options = {}) {
     try {
-      await this.resumeContext();
+      const ctx = await this.resumeContext();
+      if (this.amp && normalizeEngine(this.amp.engine) === 'sample') {
+        await preloadSamplesForPreset(ctx, this.amp.preset).catch(() => null);
+      }
       if (this.amp) this.amp.preview(midi, durationSec, options);
     } catch (err) {
       console.warn('Preview unavailable:', err);
@@ -101,26 +138,26 @@ export class PlaybackEngine {
    */
   async play(config) {
     this.config = { ...(this.config || {}), ...config };
+    if (this.config.sound) this.sound = normalizeSound(this.config.sound);
     await this.resumeContext();
     if (this.state === 'paused') return this.resume();
     if (this.state === 'playing') return;
+    // Decode the selected sample bank before starting so every note in the
+    // first look-ahead window comes from samples (or falls back cleanly).
+    if (this.sound.params.engine === 'sample') {
+      await preloadSamplesForPreset(this.ctx, this.sound.preset).catch(() => null);
+    }
     this._begin(this.config, { startStep: 0, countIn: Boolean(this.config.countIn) });
   }
 
   _begin(config, { startStep = 0, countIn = false } = {}) {
     const ctx = this.ctx;
-    const sound = { preset: config.sound?.preset || 'clean', params: config.sound?.params || config.sound?.sound || {} };
-    // Normalise: caller passes sound as { preset, ...knobs } or { preset, params }.
-    if (config.sound && config.sound.params) {
-      sound.preset = config.sound.preset;
-      sound.params = config.sound.params;
-    } else if (config.sound) {
-      const { preset, ...rest } = config.sound;
-      sound.preset = preset || 'clean';
-      sound.params = rest;
-    }
+    const sound = normalizeSound(config.sound || this.sound);
     this.sound = sound;
     this.amp.setParams(sound.preset, sound.params);
+    if (sound.params.engine === 'sample' && ctx) {
+      preloadSamplesForPreset(ctx, sound.preset).catch(() => null);
+    }
 
     const timeline = buildTimeline(config.steps || [], {
       tempo: config.tempo, speed: config.speed || 1, swing: config.swing || 0, timeSignature: config.timeSignature,

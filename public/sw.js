@@ -2,7 +2,7 @@
 // Strategy: network-first for same-origin static files (so updates are picked up
 // when online) with cache fallback when the server is unreachable. API calls are
 // never cached — offline riff persistence is handled in localStorage by the app.
-const CACHE = 'guitar-riff-studio-v1';
+const CACHE = 'guitar-riff-studio-v2';
 const ASSETS = [
   '/',
   '/index.html',
@@ -13,6 +13,8 @@ const ASSETS = [
   '/js/theory.js',
   '/js/timeline.js',
   '/js/synth.js',
+  '/js/samples.js',
+  '/samples/manifest.json',
   '/js/library.js',
   '/js/midi.js',
   '/js/wav.js',

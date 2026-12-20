@@ -141,6 +141,14 @@
         <button type="button" class="preset-btn" data-preset="bass" aria-pressed="false"><span class="preset-name">Bass</span><span class="preset-sub">Sub weight</span></button>
       </div>
       <p id="preset-blurb" class="preset-blurb"></p>
+      <div class="engine-picker" role="group" aria-label="Instrument engine">
+        <span class="engine-label">Engine</span>
+        <div id="engine-buttons" class="segmented engine-segments">
+          <button type="button" data-engine="procedural" aria-pressed="true" title="Built-in procedural physical-model synth (no downloads)">Synth</button>
+          <button type="button" data-engine="sample" aria-pressed="false" title="Direct CC0 instrument recordings played through the same amp chain">Samples</button>
+        </div>
+        <span id="engine-hint" class="engine-hint">Procedural synth · physical-model plucks, no downloads</span>
+      </div>
     </div>
     <div id="knob-rack" class="knob-rack" role="group" aria-label="Amp and effect knobs">
       <label class="knob" data-knob="gain">

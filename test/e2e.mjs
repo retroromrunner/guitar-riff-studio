@@ -1138,6 +1138,400 @@ await step('live playback schedules the same velocity and articulation plan as t
 });
 
 // ===========================================================================
+// 6c. Optional sample-based instrument engine (CC0 recordings + procedural fallback)
+// ===========================================================================
+await step('sample engine plays CC0 recordings through the amp chain with pitch, feel, knobs and fallback', async () => {
+  const metrics = await page.evaluate(async () => {
+    const G = window.__GRS__;
+    const sr = 44100;
+    const KNOBS = {
+      clean: { gain: 0.78, distortion: 0.12, tone: 0.68, reverb: 0.22, delay: 0.12, sustain: 0.55 },
+      overdrive: { gain: 0.78, distortion: 0.55, tone: 0.6, reverb: 0.18, delay: 0.12, sustain: 0.6 },
+      distortion: { gain: 0.82, distortion: 0.78, tone: 0.58, reverb: 0.12, delay: 0.08, sustain: 0.62 },
+      bass: { gain: 0.82, distortion: 0.2, tone: 0.55, reverb: 0.04, delay: 0, sustain: 0.65 },
+    };
+    const DRY = { gain: 0.7, distortion: 0.05, tone: 0.6, reverb: 0, delay: 0, sustain: 0.6 };
+    const makeRiff = (preset, steps, opts = {}) => ({
+      name: 'sample-probe', tempo: opts.tempo || 100, timeSignature: '4/4', swing: 0, steps,
+      sound: { preset, ...(opts.dry ? DRY : KNOBS[preset]), ...(opts.knob || {}), engine: opts.engine === undefined ? 'sample' : opts.engine },
+    });
+    const render = (preset, steps, opts) => G.renderRiffOffline(makeRiff(preset, steps, opts));
+    const diffRms = (a, b, startSec = 0, endSec = 1.5) => {
+      const x = a[0]; const y = b[0];
+      const i0 = Math.max(0, Math.round(startSec * sr)); const i1 = Math.min(x.length, y.length, Math.round(endSec * sr));
+      let d = 0; let e = 0;
+      for (let i = i0; i < i1; i++) { const z = x[i] - y[i]; d += z * z; e += x[i] * x[i] + y[i] * y[i]; }
+      return Math.sqrt(d / Math.max(1, i1 - i0)) / Math.sqrt(e / Math.max(1, 2 * (i1 - i0)) || 1);
+    };
+    const segRms = (r, a, b) => {
+      const x = r.channels[0]; let s = 0; let n = 0;
+      for (let i = Math.round(a * sr); i < Math.min(x.length, Math.round(b * sr)); i++) { s += x[i] * x[i]; n++; }
+      return Math.sqrt(s / Math.max(1, n));
+    };
+    const rmsOf = (r) => Math.sqrt(r.channels[0].reduce((s, v) => s + v * v, 0) / r.channels[0].length);
+    const detectAt = (x, f0, startSec, lenN = 8192) => {
+      const begin = Math.round(startSec * sr);
+      const len = Math.min(lenN, x.length - begin - Math.ceil(sr / (f0 * 0.72)) - 2);
+      const lagMin = Math.floor(sr / (f0 * 1.35)); const lagMax = Math.ceil(sr / (f0 * 0.72));
+      const score = (lag) => {
+        let s = 0; let e1 = 0; let e2 = 0; const n = len - lag;
+        for (let i = 0; i < n; i++) { const a = x[begin + i]; const b = x[begin + i + lag]; s += a * b; e1 += a * a; e2 += b * b; }
+        return s / Math.sqrt((e1 * e2) || 1);
+      };
+      let best = lagMin; let bs = -Infinity;
+      for (let lag = lagMin; lag <= lagMax; lag++) { const sc = score(lag); if (sc > bs) { bs = sc; best = lag; } }
+      const y0 = score(best - 1); const y1 = score(best); const y2 = score(best + 1);
+      const denom = y0 - 2 * y1 + y2;
+      const refined = best + (Math.abs(denom) > 1e-12 ? 0.5 * (y0 - y2) / denom : 0);
+      return { freq: sr / refined, score: bs };
+    };
+    const out = { presets: {}, pitch: [], bassPitch: [] };
+
+    // 1. All four presets render audible, finite sample-based audio through the
+    // shared amp chain; sample mode differs from the procedural model.
+    for (const preset of Object.keys(KNOBS)) {
+      const step = preset === 'bass'
+        ? [{ duration: 1, notes: [{ string: 4, fret: 2 }] }]
+        : [{ duration: 1, notes: [{ string: 2, fret: 3 }] }];
+      const res = await render(preset, step);
+      const a = window.__A.analyze(res.channels, res.sampleRate, preset === 'bass' ? 164.8138 : 293.6648);
+      const proc = await render(preset, step, { engine: 'procedural' });
+      out.presets[preset] = {
+        rms: a.rms, peak: a.peak, crest: a.crest, centroid: a.centroid, hiRatio: a.hiRatio, subRatio: a.subRatio,
+        finite: a.finite, channels: a.channels, sampleRate: res.sampleRate, durationSec: res.durationSec,
+        sampleVoices: res.sampleVoices, proceduralVoices: res.proceduralVoices,
+        diff: diffRms(res.channels, proc.channels, 0, 1.5),
+      };
+    }
+
+    // 2. Pitch accuracy across the guitar fretboard (nearest root + tuning comp).
+    const pitchCases = [
+      [{ string: 6, fret: 0 }, 82.4069, 'E2'], [{ string: 6, fret: 3 }, 97.9989, 'G2'],
+      [{ string: 4, fret: 2 }, 164.8138, 'E3'], [{ string: 2, fret: 3 }, 293.6648, 'D4'],
+      [{ string: 1, fret: 12 }, 659.2551, 'E5'], [{ string: 1, fret: 24 }, 1318.5102, 'E6'],
+    ];
+    for (const [note, f0, label] of pitchCases) {
+      const res = await render('clean', [{ duration: 1, notes: [note] }], { dry: true });
+      const p = window.__A.detectPitch(res.channels[0], res.sampleRate, f0);
+      out.pitch.push({
+        label, freq: p.freq, cents: 1200 * Math.log2(p.freq / f0), score: p.score,
+        sampleVoices: res.sampleVoices, proceduralVoices: res.proceduralVoices,
+      });
+    }
+    // Bass keeps its sub-octave layer, both from the bass bank.
+    for (const [note, f0, label] of [[{ string: 5, fret: 0 }, 110, 'A2'], [{ string: 6, fret: 0 }, 82.4069, 'E2']]) {
+      const res = await render('bass', [{ duration: 1, notes: [note] }], { dry: true });
+      const p = window.__A.detectPitch(res.channels[0], res.sampleRate, f0);
+      out.bassPitch.push({
+        label, freq: p.freq, cents: 1200 * Math.log2(p.freq / f0), score: p.score,
+        sampleVoices: res.sampleVoices, proceduralVoices: res.proceduralVoices,
+      });
+    }
+
+    // 3. Velocity, palm mute, legato and slide.
+    const soft = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3, velocity: 0.3 }] }], { dry: true });
+    const loud = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3, velocity: 1 }] }], { dry: true });
+    out.velocity = { softRms: rmsOf(soft), loudRms: rmsOf(loud), diff: diffRms(soft.channels, loud.channels, 0, 1.2) };
+    const normal = await render('overdrive', [{ duration: 1, notes: [{ string: 6, fret: 0, velocity: 0.85 }] }], { dry: true, tempo: 100 });
+    const palm = await render('overdrive', [{ duration: 1, notes: [{ string: 6, fret: 0, velocity: 0.85, articulation: 'palmMute' }] }], { dry: true, tempo: 100 });
+    out.palm = {
+      normalLate: segRms(normal, 0.41, 0.65), palmLate: segRms(palm, 0.41, 0.65),
+      palmEarly: segRms(palm, 0.06, 0.2), diff: diffRms(normal.channels, palm.channels, 0, 0.8),
+    };
+    const legatoSteps = [
+      { duration: 0.5, notes: [{ string: 2, fret: 3 }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 5, articulation: 'hammerOn' }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 3, articulation: 'pullOff' }] },
+    ];
+    const pickedSteps = [
+      { duration: 0.5, notes: [{ string: 2, fret: 3 }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 5 }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 3 }] },
+    ];
+    const legato = await render('overdrive', legatoSteps, { dry: true, tempo: 180 });
+    const picked = await render('overdrive', pickedSteps, { dry: true, tempo: 180 });
+    out.legato = {
+      diff: diffRms(legato.channels, picked.channels, 0.06, 1.0),
+      sampleVoices: legato.sampleVoices, proceduralVoices: legato.proceduralVoices,
+    };
+    const slideRiff = await render('clean', [
+      { duration: 1, notes: [{ string: 2, fret: 3 }] },
+      { duration: 1, notes: [{ string: 2, fret: 7, articulation: 'slide' }] },
+    ], { dry: true, tempo: 120 });
+    const pickedSlideRiff = await render('clean', [
+      { duration: 1, notes: [{ string: 2, fret: 3 }] },
+      { duration: 1, notes: [{ string: 2, fret: 7 }] },
+    ], { dry: true, tempo: 120 });
+    const secondStart = 0.06 + 0.5;
+    const slideStart = detectAt(slideRiff.channels[0], 369.9944, secondStart + 0.003, 4096);
+    const slideSettled = detectAt(slideRiff.channels[0], 369.9944, secondStart + 0.16, 8192);
+    out.slide = {
+      startHz: slideStart.freq, startScore: slideStart.score,
+      settledHz: slideSettled.freq, settledScore: slideSettled.score,
+      diff: diffRms(slideRiff.channels, pickedSlideRiff.channels, secondStart, secondStart + 0.4),
+    };
+
+    // 4. Repeated-note variation (round robin + micro variation) and determinism.
+    const repSteps = Array.from({ length: 4 }, () => ({ duration: 0.5, notes: [{ string: 2, fret: 3, velocity: 0.8 }] }));
+    const rep = await render('clean', repSteps, { dry: true, tempo: 180 });
+    const rx = rep.channels[0]; const stepSec = 1 / 6;
+    const pairDiff = (aStart, bStart, lenSec = 0.12) => {
+      const n = Math.round(lenSec * sr); const a = Math.round(aStart * sr); const b = Math.round(bStart * sr);
+      let d = 0; let e = 0;
+      for (let i = 0; i < n; i++) { const u = rx[a + i]; const v = rx[b + i]; d += (u - v) ** 2; e += u * u + v * v; }
+      return Math.sqrt(d / n) / Math.sqrt(e / (2 * n) || 1);
+    };
+    const repSegs = [0, 1, 2, 3].map((i) => {
+      let s = 0; const n = Math.round(0.12 * sr); const st = Math.round((0.07 + i * stepSec) * sr);
+      for (let j = 0; j < n; j++) s += rx[st + j] * rx[st + j];
+      return Math.sqrt(s / n);
+    });
+    out.repeat = { segs: repSegs, diff01: pairDiff(0.07, 0.07 + stepSec), diff02: pairDiff(0.07, 0.07 + 2 * stepSec), sampleVoices: rep.sampleVoices };
+    const detA = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true });
+    const detB = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true });
+    out.determinism = diffRms(detA.channels, detB.channels, 0, 1.5);
+
+    // 5. Knobs still shape sample-mode tone (tone, gain, sustain, reverb/delay).
+    const toneDark = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { tone: 0.1 } });
+    const toneBright = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { tone: 0.95 } });
+    const da = window.__A.analyze(toneDark.channels, toneDark.sampleRate, 293.6648);
+    const ba = window.__A.analyze(toneBright.channels, toneBright.sampleRate, 293.6648);
+    out.tone = { darkCentroid: da.centroid, brightCentroid: ba.centroid, darkHi: da.hiRatio, brightHi: ba.hiRatio };
+    const gainQuiet = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { gain: 0.3 } });
+    const gainLoud = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { gain: 1.0 } });
+    out.gain = { quiet: rmsOf(gainQuiet), loud: rmsOf(gainLoud) };
+    const susLo = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { sustain: 0 } });
+    const susHi = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { sustain: 1 } });
+    out.sustain = {
+      lo: window.__A.analyze(susLo.channels, susLo.sampleRate, 293.6648).lateRms,
+      hi: window.__A.analyze(susHi.channels, susHi.sampleRate, 293.6648).lateRms,
+    };
+    const fxDry = await render('clean', [{ duration: 0.5, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { reverb: 0, delay: 0 }, tempo: 100 });
+    const fxWet = await render('clean', [{ duration: 0.5, notes: [{ string: 2, fret: 3 }] }], { dry: true, knob: { reverb: 0.9, delay: 0.6 }, tempo: 100 });
+    out.fx = { dryTail: segRms(fxDry, 1.6, 2.2), wetTail: segRms(fxWet, 1.6, 2.2) };
+
+    // 6. Bank selection details exposed by the samples module.
+    const samples = await import('/js/samples.js');
+    const manifest = await samples.loadSampleManifest();
+    const v0 = samples.chooseSample(manifest.banks.guitar, 64, { variation: 0 });
+    const v1 = samples.chooseSample(manifest.banks.guitar, 64, { variation: 1 });
+    const v2 = samples.chooseSample(manifest.banks.guitar, 64, { variation: 2 });
+    out.choose = {
+      files: [v0.sample.file, v1.sample.file, v2.sample.file],
+      rates: [v0.playbackRate, v1.playbackRate, v2.playbackRate],
+      gains: [v0.gain, v1.gain, v2.gain],
+      bassOut: samples.chooseSample(manifest.banks.bass, 88, { variation: 0 }),
+    };
+
+    // 7. Fallback: bass notes above the sampled range use the procedural pluck;
+    // a missing sample manifest falls back for every note instead of silencing.
+    const bassHigh = await render('bass', [{ duration: 1, notes: [{ string: 1, fret: 24 }] }], { dry: true });
+    out.bassHigh = {
+      sampleVoices: bassHigh.sampleVoices, proceduralVoices: bassHigh.proceduralVoices,
+      rms: rmsOf(bassHigh), finite: bassHigh.channels.every((ch) => ch.every(Number.isFinite)),
+    };
+    const emptyManifestUrl = 'data:application/json,' + encodeURIComponent(JSON.stringify({ version: 1, banks: {} }));
+    const failed = await render('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true });
+    const failedLoad = await G.renderRiffOffline(
+      makeRiff('clean', [{ duration: 1, notes: [{ string: 2, fret: 3 }] }], { dry: true }),
+      { sampleLoadOptions: { forceReload: true, manifestUrl: emptyManifestUrl } },
+    );
+    out.fallbackLoad = {
+      sampleVoices: failedLoad.sampleVoices, proceduralVoices: failedLoad.proceduralVoices,
+      rms: rmsOf(failedLoad), finite: failedLoad.channels.every((ch) => ch.every(Number.isFinite)),
+    };
+    // Restore the real manifest in the module cache for later steps.
+    await samples.loadSampleManifest({ forceReload: true });
+    return out;
+  });
+
+  // Presets: audible, finite, stereo 44.1 kHz, paid-for samples only (no synth voices).
+  for (const [preset, m] of Object.entries(metrics.presets)) {
+    check(m.finite, `${preset}: finite sample audio`);
+    check(m.channels === 2 && m.sampleRate === 44100, `${preset}: stereo 44.1 kHz`);
+    check(m.rms > 0.03, `${preset}: non-silent RMS ${m.rms.toFixed(4)}`);
+    check(m.peak > 0.1 && m.peak <= 0.99, `${preset}: healthy peak ${m.peak.toFixed(3)}`);
+    check(m.durationSec > 3.0 && m.durationSec < 3.2, `${preset}: duration ${m.durationSec}`);
+    check(m.sampleVoices > 0 && m.proceduralVoices === 0, `${preset}: used sample voices (${m.sampleVoices}/${m.proceduralVoices})`);
+    check(m.diff > 0.2, `${preset}: sample output differs from procedural model (${m.diff.toFixed(2)})`);
+  }
+  const pm = metrics.presets;
+  check(pm.overdrive.rms > pm.clean.rms * 1.2, `sample overdrive louder than clean (${pm.overdrive.rms.toFixed(3)} vs ${pm.clean.rms.toFixed(3)})`);
+  check(pm.distortion.rms > pm.clean.rms * 1.3, `sample distortion louder than clean (${pm.distortion.rms.toFixed(3)} vs ${pm.clean.rms.toFixed(3)})`);
+  check(pm.bass.subRatio > 0.0025 && pm.clean.subRatio < 0.0005, `sample bass sub-octave layer (${pm.bass.subRatio.toFixed(4)})`);
+  const sig = (m) => `${(m.centroid / 100).toFixed(1)}|${(m.crest * 10).toFixed(1)}|${(m.hiRatio * 100).toFixed(1)}|${(m.subRatio * 1000).toFixed(0)}`;
+  check(new Set(Object.values(metrics.presets).map(sig)).size === 4, 'sample presets keep distinct spectral signatures');
+
+  // Pitch accuracy.
+  for (const p of metrics.pitch) {
+    check(p.sampleVoices === 1 && p.proceduralVoices === 0, `${p.label}: sample voice (${p.sampleVoices}/${p.proceduralVoices})`);
+    check(p.score > 0.8, `${p.label}: periodicity ${p.score.toFixed(2)}`);
+    check(Math.abs(p.cents) < 12, `${p.label}: pitch ${p.freq.toFixed(2)} Hz (${p.cents.toFixed(1)} cents)`);
+  }
+  for (const p of metrics.bassPitch) {
+    check(p.sampleVoices === 2 && p.proceduralVoices === 0, `bass ${p.label}: main+sub from samples (${p.sampleVoices}/${p.proceduralVoices})`);
+    check(p.score > 0.65, `bass ${p.label}: periodicity ${p.score.toFixed(2)}`);
+    check(Math.abs(p.cents) < 12, `bass ${p.label}: pitch ${p.freq.toFixed(2)} Hz (${p.cents.toFixed(1)} cents)`);
+  }
+
+  // Feel and articulation controls.
+  check(metrics.velocity.loudRms > metrics.velocity.softRms * 2, `velocity scales level (${metrics.velocity.softRms.toFixed(4)} -> ${metrics.velocity.loudRms.toFixed(4)})`);
+  check(metrics.velocity.diff > 0.1, 'velocity changes the sample render');
+  check(metrics.palm.palmLate < metrics.palm.normalLate * 0.1 && metrics.palm.palmEarly > 0.02 && metrics.palm.diff > 0.1, `palm mute damps the sample (${metrics.palm.normalLate.toFixed(4)} -> ${metrics.palm.palmLate.toFixed(4)})`);
+  check(metrics.legato.sampleVoices === 3 && metrics.legato.proceduralVoices === 0 && metrics.legato.diff > 0.05, `legato run uses samples and sounds different from picked (${metrics.legato.diff.toFixed(3)})`);
+  check(metrics.slide.startHz < 369.9944 * 0.95 && Math.abs(metrics.slide.settledHz - 369.9944) / 369.9944 < 0.05 && metrics.slide.diff > 0.02, `slide glides from previous pitch (${metrics.slide.startHz.toFixed(1)} -> ${metrics.slide.settledHz.toFixed(1)} Hz)`);
+  check(metrics.repeat.sampleVoices === 4 && metrics.repeat.diff01 > 0.05 && metrics.repeat.diff02 > 0.01, `repeated sample notes vary (${metrics.repeat.diff01.toFixed(2)} / ${metrics.repeat.diff02.toFixed(2)})`);
+  check(metrics.determinism < 1e-6, `offline sample render deterministic (${metrics.determinism})`);
+
+  // Knobs.
+  check(metrics.tone.brightCentroid > metrics.tone.darkCentroid * 1.2 && metrics.tone.brightHi > metrics.tone.darkHi * 1.5, `sample tone knob brightens (${metrics.tone.darkCentroid.toFixed(0)} -> ${metrics.tone.brightCentroid.toFixed(0)} Hz)`);
+  check(metrics.gain.loud > metrics.gain.quiet * 1.2, `sample gain knob raises level (${metrics.gain.quiet.toFixed(4)} -> ${metrics.gain.loud.toFixed(4)})`);
+  check(metrics.sustain.hi > metrics.sustain.lo * 1.5, `sample sustain knob holds the note (${metrics.sustain.lo.toFixed(4)} -> ${metrics.sustain.hi.toFixed(4)})`);
+  check(metrics.fx.wetTail > 0.0005 && metrics.fx.wetTail > metrics.fx.dryTail * 5, `sample reverb/delay tail (${metrics.fx.dryTail.toExponential(2)} -> ${metrics.fx.wetTail.toFixed(4)})`);
+
+  // Selection/round robin and fallbacks.
+  check(metrics.choose.files.join() === 'guitar/g64_rr1.wav,guitar/g64_rr2.wav,guitar/g64_rr1.wav', `round robin files ${metrics.choose.files.join()}`);
+  check(metrics.choose.rates[0] !== metrics.choose.rates[2] && metrics.choose.gains[0] !== metrics.choose.gains[2], 'variation micro-detune/gain differs between takes');
+  check(metrics.choose.bassOut === null, 'bass above sampled range selects no sample');
+  check(metrics.bassHigh.sampleVoices === 0 && metrics.bassHigh.proceduralVoices === 2 && metrics.bassHigh.rms > 0.01 && metrics.bassHigh.finite, `bass high note falls back to synth (${metrics.bassHigh.sampleVoices}/${metrics.bassHigh.proceduralVoices}, rms ${metrics.bassHigh.rms.toFixed(3)})`);
+  check(metrics.fallbackLoad.sampleVoices === 0 && metrics.fallbackLoad.proceduralVoices === 1 && metrics.fallbackLoad.rms > 0.01 && metrics.fallbackLoad.finite, `missing bank falls back to synth (rms ${metrics.fallbackLoad.rms.toFixed(3)})`);
+});
+
+await step('sample engine UI, live playback, WAV/MIDI export and saved document wiring work', async () => {
+  await page.evaluate(() => window.__GRS__.engine.stop());
+  const legacyUi = await page.evaluate(() => ({
+    engine: window.__GRS__.riff.sound.engine,
+    pressed: document.querySelector('#engine-buttons [data-engine="procedural"]').getAttribute('aria-pressed'),
+    hint: document.querySelector('#engine-hint').textContent,
+    playEngine: window.__GRS__.buildPlayConfig().sound.engine,
+  }));
+  check(legacyUi.engine === 'procedural' && legacyUi.pressed === 'true' && /Procedural synth/.test(legacyUi.hint), `procedural is the default engine (${JSON.stringify(legacyUi)})`);
+  check(legacyUi.playEngine === 'procedural', 'play config defaults to procedural');
+
+  // Select samples in the UI: bank preloads, selector state and hug feedback update.
+  await page.click('#engine-buttons [data-engine="sample"]');
+  await page.waitForFunction(() => window.__GRS__.state.engineStatus === 'ready' && document.querySelector('#engine-buttons [data-engine="sample"]').getAttribute('aria-pressed') === 'true', null, { timeout: 20000 });
+  let ui = await page.evaluate(() => {
+    const G = window.__GRS__;
+    return {
+      engine: G.riff.sound.engine, pressedProc: document.querySelector('#engine-buttons [data-engine="procedural"]').getAttribute('aria-pressed'),
+      pressedSample: document.querySelector('#engine-buttons [data-engine="sample"]').getAttribute('aria-pressed'),
+      hint: document.querySelector('#engine-hint').textContent, playEngine: G.buildPlayConfig().sound.engine,
+      ampEngine: G.engine.amp?.engine || null, status: G.state.engineStatus,
+    };
+  });
+  check(ui.engine === 'sample' && ui.pressedProc === 'false' && ui.pressedSample === 'true', 'sample engine button selected');
+  check(ui.playEngine === 'sample' && ui.ampEngine === 'sample' && /Sample engine/.test(ui.hint) && /Electric guitar/.test(ui.hint), `sample UI state ${JSON.stringify(ui)}`);
+
+  // Changing preset keeps the chosen engine and loads that preset's bank.
+  await page.click('.preset-btn[data-preset="bass"]');
+  await page.waitForFunction(() => window.__GRS__.state.engineStatus === 'ready' && /Electric bass/.test(document.querySelector('#engine-hint').textContent), null, { timeout: 20000 });
+  ui = await page.evaluate(() => {
+    const G = window.__GRS__;
+    return { preset: G.riff.sound.preset, engine: G.riff.sound.engine, hint: document.querySelector('#engine-hint').textContent, playEngine: G.buildPlayConfig().sound.engine };
+  });
+  check(ui.preset === 'bass' && ui.engine === 'sample' && ui.playEngine === 'sample' && /Electric bass/.test(ui.hint), `preset switch preserves sample engine (${JSON.stringify(ui)})`);
+
+  // Load a sample-engine riff and play live: triggers must come from the bass
+  // sample bank and drive real audio output.
+  const liveRiff = {
+    name: 'Sample Live', tempo: 120, timeSignature: '4/4', swing: 0,
+    steps: [
+      { duration: 1, notes: [{ string: 4, fret: 2 }] },
+      { duration: 1, notes: [{ string: 5, fret: 0, articulation: 'palmMute' }] },
+    ],
+    sound: { preset: 'bass', ...PRESET_KNOBS.bass, engine: 'sample' },
+  };
+  await page.evaluate((riff) => {
+    const G = window.__GRS__;
+    G.engine.stop();
+    G.applyLoadedDoc(riff, { dirty: true, cursor: null });
+    if (!G.engine.amp) throw new Error('engine context not created');
+    const amp = G.engine.amp;
+    window.__sampleOrigTrigger = amp.triggerNote.bind(amp);
+    window.__sampleTriggers = [];
+    amp.triggerNote = (...args) => {
+      const layers = window.__sampleOrigTrigger(...args);
+      for (const v of layers) if (v.sourceInfo) window.__sampleTriggers.push(v.sourceInfo);
+      return layers;
+    };
+    if (!window.__sampleAn) {
+      window.__sampleAn = G.engine.ctx.createAnalyser();
+      window.__sampleAn.fftSize = 2048;
+      amp.master.connect(window.__sampleAn);
+    }
+  }, liveRiff);
+  await page.click('#btn-play');
+  await page.waitForFunction(() => window.__GRS__.engine.getState() === 'playing', null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__sampleTriggers.length >= 4, null, { timeout: 5000 });
+  await sleep(180);
+  const live = await page.evaluate(() => {
+    const G = window.__GRS__;
+    const e = G.engine;
+    const buf = new Float32Array(window.__sampleAn.fftSize);
+    window.__sampleAn.getFloatTimeDomainData(buf);
+    let s = 0; for (const v of buf) s += v * v;
+    const triggers = window.__sampleTriggers.slice(0, 4).map((t) => ({ ...t }));
+    e.stop();
+    if (window.__sampleOrigTrigger) {
+      e.amp.triggerNote = window.__sampleOrigTrigger;
+      window.__sampleOrigTrigger = null;
+    }
+    return {
+      rms: Math.sqrt(s / buf.length), ctx: e.ctx.state, triggers, active: e.amp.activeCount,
+      docEngine: G.riff.sound.engine, docPreset: G.riff.sound.preset, playEngine: G.buildPlayConfig().sound.engine,
+    };
+  });
+  check(live.rms > 0.01 && live.ctx === 'running', `live sample playback is audible (rms ${live.rms.toFixed(4)}, ctx ${live.ctx})`);
+  check(live.docEngine === 'sample' && live.playEngine === 'sample' && live.docPreset === 'bass', 'sample riff document keeps engine after load');
+  check(live.triggers.length === 4, `live bass notes triggered main+sub layers (${live.triggers.length})`);
+  check(live.triggers.every((t) => t.source === 'sample' && /^bass\/b\\d+_rr[12]\\.wav$/.test(t.sampleFile) && t.rootMidi !== null), `live triggers use bass samples ${JSON.stringify(live.triggers)}`);
+  check(live.triggers.some((t) => t.articulation === 'palmMute'), 'live sample playback keeps palm-mute articulation');
+  check(live.triggers.map((t) => t.midi).join(',') === '52,40,45,33', `main+sub midi order ${live.triggers.map((t) => t.midi).join(',')}`);
+
+  // Offline render of the same riff uses samples and keeps the WAV/MIDI export.
+  const offline = await page.evaluate(async (riff) => {
+    const G = window.__GRS__;
+    const res = await G.renderRiffOffline(riff);
+    const rms = Math.sqrt(res.channels[0].reduce((s, v) => s + v * v, 0) / res.channels[0].length);
+    const midi = G.exportMidi();
+    return { sampleVoices: res.sampleVoices, proceduralVoices: res.proceduralVoices, rms, dur: res.durationSec, totalBeats: res.timeline.totalBeats, noteCount: midi.noteCount, midiBytes: midi.bytes.length };
+  }, liveRiff);
+  check(offline.sampleVoices === 4 && offline.proceduralVoices === 0 && offline.rms > 0.01, `offline sample export uses samples (rms ${offline.rms.toFixed(3)})`);
+  check(offline.noteCount === 2 && offline.midiBytes > 20 && offline.totalBeats === 2, `MIDI export works for sample riff (${offline.noteCount} notes)`);
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('#btn-export-wav'),
+  ]);
+  check(download.suggestedFilename() === 'Sample-Live.wav', `sample WAV filename ${download.suggestedFilename()}`);
+  const wavPath = path.join(ARTIFACTS, 'sample-export.wav');
+  await download.saveAs(wavPath);
+  const buf = await fs.readFile(wavPath);
+  check(buf.length > 100000 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE', 'sample WAV header');
+  check(buf.readUInt16LE(22) === 2 && buf.readUInt32LE(24) === 44100 && buf.readUInt16LE(34) === 16, 'sample WAV is stereo 16-bit 44.1 kHz');
+  const frames = buf.readUInt32LE(40) / 4;
+  const dur = frames / 44100;
+  check(Math.abs(dur - (0.06 + 1.0 + 2.4)) < 0.02, `sample WAV duration ${dur.toFixed(3)}s`);
+  let sum = 0;
+  for (let i = 0; i < frames; i++) { const l = buf.readInt16LE(44 + i * 4) / 32768; const r = buf.readInt16LE(46 + i * 4) / 32768; sum += l * l + r * r; }
+  const wavRms = Math.sqrt(sum / (frames * 2));
+  check(wavRms > 0.02, `sample WAV is audible (rms ${wavRms.toFixed(4)})`);
+  check((await page.locator('.toast.success').last().textContent()).includes('WAV exported'), 'sample WAV toast shown');
+
+  // Back to the procedural engine in the UI: sound + amp revert.
+  await page.click('#engine-buttons [data-engine="procedural"]');
+  await page.waitForFunction(() => window.__GRS__.riff.sound.engine === 'procedural' && window.__GRS__.engine.amp?.engine === 'procedural', null, { timeout: 3000 });
+  const back = await page.evaluate(() => ({
+    engine: window.__GRS__.riff.sound.engine, ampEngine: window.__GRS__.engine.amp.engine,
+    pressed: document.querySelector('#engine-buttons [data-engine="procedural"]').getAttribute('aria-pressed'),
+    hint: document.querySelector('#engine-hint').textContent, playEngine: window.__GRS__.buildPlayConfig().sound.engine,
+  }));
+  check(back.engine === 'procedural' && back.ampEngine === 'procedural' && back.pressed === 'true' && back.playEngine === 'procedural' && /Procedural synth/.test(back.hint), `procedural engine restored ${JSON.stringify(back)}`);
+  await page.evaluate(() => window.__GRS__.engine.stop());
+});
+
+// ===========================================================================
 // 7. Library, saving, reloading, fresh-browser load, Save As/delete, server restart
 // ===========================================================================
 function parseMidiFile(bytes) {
@@ -1477,11 +1871,43 @@ await step('service worker serves the app shell offline and the local mirror reo
   }
   check(hasController, 'service worker controls the page');
   const cached = await page.evaluate(async () => { const keys = await caches.keys(); const c = await caches.open(keys[0]); const reqs = await c.keys(); return { keys, urls: reqs.map((r) => new URL(r.url).pathname).sort() }; });
-  check(cached.keys.includes('guitar-riff-studio-v1'), `cache name ${cached.keys}`);
-  for (const asset of ['/', '/index.html', '/styles.css', '/js/app.js', '/js/synth.js', '/js/transport.js', '/js/theory.js', '/js/midi.js', '/js/wav.js', '/js/library.js', '/js/storage.js', '/js/timeline.js']) {
+  check(cached.keys.includes('guitar-riff-studio-v2'), `cache name ${cached.keys}`);
+  for (const asset of ['/', '/index.html', '/styles.css', '/js/app.js', '/js/synth.js', '/js/samples.js', '/js/transport.js', '/js/theory.js', '/js/midi.js', '/js/wav.js', '/js/library.js', '/js/storage.js', '/js/timeline.js', '/samples/manifest.json']) {
     check(cached.urls.includes(asset), `cached ${asset} (have ${cached.urls.join(', ')})`);
   }
   check(!cached.urls.some((u) => u.startsWith('/api/')), 'API responses are never cached');
+  // Warm both sample banks online so the service worker runtime-caches every WAV.
+  const sampleWarm = await page.evaluate(async () => {
+    const G = window.__GRS__;
+    const dry = { gain: 0.78, distortion: 0.12, tone: 0.68, reverb: 0, delay: 0, sustain: 0.55 };
+    const guitar = await G.renderRiffOffline({
+      name: 'warm-guitar', tempo: 120, timeSignature: '4/4', swing: 0, steps: [{ duration: 1, notes: [{ string: 2, fret: 3 }] }],
+      sound: { preset: 'clean', ...dry, engine: 'sample' },
+    });
+    const bass = await G.renderRiffOffline({
+      name: 'warm-bass', tempo: 120, timeSignature: '4/4', swing: 0, steps: [{ duration: 1, notes: [{ string: 4, fret: 2 }] }],
+      sound: { preset: 'bass', ...dry, engine: 'sample' },
+    });
+    const manifest = await (await fetch('/samples/manifest.json')).json();
+    const files = [];
+    for (const bank of Object.values(manifest.banks)) for (const note of bank.notes) for (const s of note.samples) files.push('/samples/' + s.file);
+    let cachedFiles = 0;
+    for (let tries = 0; tries < 120; tries++) {
+      const matches = await Promise.all(['/samples/manifest.json', ...files].map((u) => caches.match(u)));
+      cachedFiles = matches.filter(Boolean).length;
+      if (cachedFiles === files.length + 1) break;
+      await new Promise((r) => setTimeout(r, 75));
+    }
+    const rms = (r) => Math.sqrt(r.channels[0].reduce((s, v) => s + v * v, 0) / r.channels[0].length);
+    return {
+      fileCount: files.length, cachedFiles,
+      guitar: { sv: guitar.sampleVoices, pv: guitar.proceduralVoices, rms: rms(guitar) },
+      bass: { sv: bass.sampleVoices, pv: bass.proceduralVoices, rms: rms(bass) },
+    };
+  });
+  check(sampleWarm.guitar.sv === 1 && sampleWarm.guitar.pv === 0 && sampleWarm.guitar.rms > 0.01, `online sample guitar render ${JSON.stringify(sampleWarm.guitar)}`);
+  check(sampleWarm.bass.sv === 2 && sampleWarm.bass.pv === 0 && sampleWarm.bass.rms > 0.01, `online sample bass render ${JSON.stringify(sampleWarm.bass)}`);
+  check(sampleWarm.cachedFiles === sampleWarm.fileCount + 1, `all sample WAVs cached by SW (${sampleWarm.cachedFiles}/${sampleWarm.fileCount + 1})`);
   // Open the clean saved riff so the working copy reloads in a 'saved' state offline.
   await page.click('#lib-tab-saved');
   await page.waitForSelector(`.lib-card[data-saved-id="${savedId}"]`, { timeout: 3000 });
@@ -1511,6 +1937,26 @@ await step('service worker serves the app shell offline and the local mirror reo
     return { rms: Math.sqrt(r.channels[0].reduce((s, v) => s + v * v, 0) / r.channels[0].length), dur: r.durationSec };
   });
   check(offlineAudio.rms > 0.01, `offline audio rendering still works (rms ${offlineAudio.rms})`);
+  // Sample mode also works offline from the service-worker cache.
+  const offlineSamples = await page.evaluate(async () => {
+    const G = window.__GRS__;
+    const dry = { gain: 0.78, distortion: 0.12, tone: 0.68, reverb: 0, delay: 0, sustain: 0.55 };
+    const guitar = await G.renderRiffOffline({
+      name: 'off-guitar', tempo: 120, timeSignature: '4/4', swing: 0, steps: [{ duration: 1, notes: [{ string: 2, fret: 3 }] }],
+      sound: { preset: 'clean', ...dry, engine: 'sample' },
+    });
+    const bass = await G.renderRiffOffline({
+      name: 'off-bass', tempo: 120, timeSignature: '4/4', swing: 0, steps: [{ duration: 1, notes: [{ string: 4, fret: 2 }] }],
+      sound: { preset: 'bass', gain: 0.82, distortion: 0.2, tone: 0.55, reverb: 0, delay: 0, sustain: 0.65, engine: 'sample' },
+    });
+    const rms = (r) => Math.sqrt(r.channels[0].reduce((s, v) => s + v * v, 0) / r.channels[0].length);
+    return {
+      guitar: { sv: guitar.sampleVoices, pv: guitar.proceduralVoices, rms: rms(guitar) },
+      bass: { sv: bass.sampleVoices, pv: bass.proceduralVoices, rms: rms(bass) },
+    };
+  });
+  check(offlineSamples.guitar.sv === 1 && offlineSamples.guitar.pv === 0 && offlineSamples.guitar.rms > 0.01, `offline sample guitar render ${JSON.stringify(offlineSamples.guitar)}`);
+  check(offlineSamples.bass.sv === 2 && offlineSamples.bass.pv === 0 && offlineSamples.bass.rms > 0.01, `offline sample bass render ${JSON.stringify(offlineSamples.bass)}`);
   await page.screenshot({ path: path.join(ARTIFACTS, '04-offline.png'), fullPage: true });
   ignoreNetworkConsole = false;
   await activeContext.setOffline(false);

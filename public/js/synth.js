@@ -12,6 +12,7 @@
 // preset-tuned dynamics compression and master output.
 import { midiToFreq, STRING_OPEN } from './theory.js';
 import { buildTimeline } from './timeline.js';
+import { normalizeEngine, getSampleForNote, preloadSamplesForPreset } from './samples.js';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number(v) || 0));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -812,7 +813,8 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
   const destination = options.destination || ctx.destination;
   const initialPreset = PRESET_CONFIG[preset] ? preset : 'clean';
   let currentPreset = initialPreset;
-  let currentParams = { ...PRESET_CONFIG[initialPreset].defaults, ...params };
+  let currentEngine = normalizeEngine(options.engine ?? params?.engine);
+  let currentParams = { ...PRESET_CONFIG[initialPreset].defaults, ...params, engine: currentEngine };
 
   // Input: pickup + body + cable capacitance.
   const noteBus = ctx.createGain();
@@ -916,6 +918,9 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
   let lastCurve1Key = '';
   let lastCurve2Key = '';
   let disposed = false;
+  let lastTrigger = [];
+  let sampleVoiceCount = 0;
+  let proceduralVoiceCount = 0;
 
   function set(nodeParam, value, tc = 0.02) {
     const t = ctx.currentTime;
@@ -930,7 +935,9 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
   function applyPresetParams(presetKey, nextParams, immediate = false) {
     const key = PRESET_CONFIG[presetKey] ? presetKey : 'clean';
     const cfg = PRESET_CONFIG[key];
-    const merged = { ...cfg.defaults, ...(nextParams || {}) };
+    const nextEngine = nextParams && nextParams.engine !== undefined
+      ? normalizeEngine(nextParams.engine) : currentEngine;
+    const merged = { ...cfg.defaults, ...(nextParams || {}), engine: nextEngine };
     const s = ampSettings(key, merged);
     const tc = immediate ? 0.0001 : 0.02;
 
@@ -1006,6 +1013,7 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
     }
     currentPreset = key;
     currentParams = merged;
+    currentEngine = nextEngine;
   }
 
   function scheduleLayer(midi, when, durationSec, layerGain, velocity, noteOpts = {}) {
@@ -1016,16 +1024,38 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
     const legatoIn = articulation === 'hammerOn' || articulation === 'pullOff';
     const slideIn = articulation === 'slide';
     const vel = clamp(Number.isFinite(Number(velocity)) ? Number(velocity) : 1, 0.05, 1);
-    const entry = getPluckBuffer(ctx, midi, currentPreset, sustain, {
-      string: noteOpts.string, fret: noteOpts.fret, articulation, velocity: vel, variation: noteOpts.variation,
-    });
+
+    // Optional sample engine: only the excitation source changes. Decoded
+    // buffers must already be loaded for this context; otherwise (or for notes
+    // outside sampled coverage) we use the procedural pluck.
+    let selection = null;
+    if (currentEngine === 'sample') {
+      selection = getSampleForNote(ctx, currentPreset, midi, {
+        variation: noteOpts.variation, velocity: vel,
+      });
+      if (selection) sampleVoiceCount++;
+      else proceduralVoiceCount++;
+    } else {
+      proceduralVoiceCount++;
+    }
+    let entry;
+    if (selection) {
+      entry = { buffer: selection.sample.buffer, playbackRate: selection.playbackRate };
+    } else {
+      const proc = getPluckBuffer(ctx, midi, currentPreset, sustain, {
+        string: noteOpts.string, fret: noteOpts.fret, articulation, velocity: vel, variation: noteOpts.variation,
+      });
+      entry = { buffer: proc.buffer, playbackRate: proc.playbackRate };
+    }
     const src = ctx.createBufferSource();
     src.buffer = entry.buffer;
     const baseRate = entry.playbackRate;
     const start = Math.max(0, when);
     const dur = Math.max(0.03, durationSec);
-    const release = cfg.release * (palm ? 0.7 : 1);
-    const level = layerGain * Math.pow(vel, 1.3);
+    let release = cfg.release * (palm ? 0.7 : 1);
+    if (selection) release *= 0.8 + 0.8 * sustain;
+    const level = layerGain * Math.pow(vel, 1.3)
+      * (selection ? selection.bank.gain * selection.gain : 1);
 
     let attack;
     if (legatoIn) attack = 0.007;
@@ -1037,10 +1067,35 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
     if (noteOpts.legatoOut) hold += 0.025;
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(level, start + attack);
-    env.gain.setValueAtTime(level, start + Math.max(attack, hold));
-    env.gain.linearRampToValueAtTime(0, start + Math.max(attack, hold) + release);
+    let envEnd;
+    if (selection && palm) {
+      // Sampled notes are full sustains; give palm mutes a tight decay and a
+      // darker filter so the chug still behaves like a damped string.
+      const endHold = start + Math.max(attack + 0.02, Math.min(hold, 0.17 + 0.05 * Math.max(0, 1 - vel)));
+      env.gain.setValueAtTime(0, start);
+      env.gain.linearRampToValueAtTime(level, start + attack);
+      env.gain.exponentialRampToValueAtTime(Math.max(1e-4, level * 0.12), endHold);
+      env.gain.setValueAtTime(Math.max(1e-4, level * 0.12), endHold);
+      const end = endHold + release * 0.6;
+      env.gain.linearRampToValueAtTime(0, end);
+      envEnd = end;
+    } else {
+      env.gain.setValueAtTime(0, start);
+      env.gain.linearRampToValueAtTime(level, start + attack);
+      const holdEnd = start + Math.max(attack, hold);
+      if (selection && sustain < 0.995 && holdEnd - start > attack + 0.04) {
+        // Low sustain damps the held sample; high sustain lets the recorded
+        // string ring for the written duration.
+        const decayStart = start + Math.min(attack + 0.06, hold - 0.01);
+        env.gain.setValueAtTime(level, decayStart);
+        const floor = 0.12 + 0.88 * sustain;
+        env.gain.exponentialRampToValueAtTime(Math.max(1e-4, level * floor), holdEnd);
+      } else {
+        env.gain.setValueAtTime(level, holdEnd);
+      }
+      env.gain.linearRampToValueAtTime(0, holdEnd + release);
+      envEnd = holdEnd + release;
+    }
 
     const layers = [{ src, env }];
     const fromMidi = Number(noteOpts.fromMidi);
@@ -1066,6 +1121,24 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
       src.playbackRate.value = baseRate;
     }
 
+    // Sample layers get a gentle per-note lowpass for velocity brightness and
+    // palm-mute damping; the shared amp chain still shapes the final tone.
+    let sourceOut = src;
+    if (selection) {
+      let cutoff;
+      if (currentPreset === 'bass') {
+        cutoff = 320 + 4200 * Math.pow(vel, 1.5);
+        if (palm) cutoff = Math.min(cutoff, 380 + 180 * vel);
+      } else {
+        cutoff = 520 + 13500 * Math.pow(vel, 1.55);
+        if (palm) cutoff = Math.min(cutoff, 760 + 420 * vel);
+      }
+      if (legatoIn) cutoff *= 0.9;
+      const tone = biquad(ctx, 'lowpass', clamp(cutoff, 220, 18000), 0.7);
+      src.connect(tone);
+      sourceOut = tone;
+    }
+
     if (noteOpts.lowpassHz) {
       const lp = biquad(ctx, 'lowpass', noteOpts.lowpassHz, 0.75);
       env.connect(lp);
@@ -1073,15 +1146,31 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
     } else {
       env.connect(noteBus);
     }
-    src.connect(env);
+    sourceOut.connect(env);
 
-    const stopAt = start + Math.max(attack, hold) + release + 0.04;
-    try { src.start(start); src.stop(stopAt); } catch { /* ignore */ }
+    const stopAt = envEnd + 0.04;
+    const startOffset = selection ? (legatoIn ? 0.022 : slideIn ? 0.012 : 0) : 0;
+    try {
+      if (selection && startOffset > 0) src.start(start, startOffset);
+      else src.start(start);
+      src.stop(stopAt);
+    } catch { /* ignore */ }
     for (let li = 1; li < layers.length; li++) {
       const layer = layers[li];
       try { layer.src.start(start); layer.src.stop(stopAt); } catch { /* ignore */ }
     }
-    const voice = { src, env, layers, stopped: false };
+    const voice = {
+      src, env, layers, stopped: false,
+      sourceInfo: {
+        midi,
+        source: selection ? 'sample' : 'procedural',
+        sampleFile: selection ? selection.sample.file : null,
+        rootMidi: selection ? selection.rootMidi : null,
+        semitones: selection ? selection.semitones : null,
+        roundRobin: selection ? selection.roundRobin : null,
+        articulation,
+      },
+    };
     src.onended = () => {
       active.delete(voice);
       for (const layer of voice.layers) { try { layer.env.disconnect(); } catch { /* ignore */ } }
@@ -1106,6 +1195,7 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
       if (Number.isFinite(Number(opts.fromMidi))) subOpts.fromMidi = Number(opts.fromMidi) - 12;
       layers.push(scheduleLayer(midi - 12, when, durationSec, cfg.subOctave, vel, subOpts));
     }
+    lastTrigger = layers.map((v) => v.sourceInfo).filter(Boolean);
     return layers;
   }
 
@@ -1152,7 +1242,11 @@ export function createAmpChain(ctx, preset = 'clean', params = {}, options = {})
     triggerNote, preview, allNotesOff, setParams, dispose,
     get preset() { return currentPreset; },
     get params() { return currentParams; },
+    get engine() { return currentEngine; },
     get activeCount() { return active.size; },
+    get lastTrigger() { return lastTrigger; },
+    get sampleVoiceCount() { return sampleVoiceCount; },
+    get proceduralVoiceCount() { return proceduralVoiceCount; },
   };
 }
 
@@ -1201,8 +1295,14 @@ export async function renderRiffOffline(riff, options = {}) {
   const frameCount = Math.ceil(durationSec * sampleRate);
   const octx = new OfflineCtor(2, frameCount, sampleRate);
   const sound = { ...(riff.sound || {}) };
+  const engine = normalizeEngine(sound.engine);
+  if (engine === 'sample') {
+    // Decode the bank before scheduling; if loading fails the amp chain falls
+    // back to the procedural pluck note-by-note instead of staying silent.
+    await preloadSamplesForPreset(octx, sound.preset || 'clean', options.sampleLoadOptions || {});
+  }
   const delayTime = clamp((60 / tempo) * 0.75, 0.1, 0.9);
-  const amp = createAmpChain(octx, sound.preset || 'clean', sound, { destination: octx.destination, delayTime });
+  const amp = createAmpChain(octx, sound.preset || 'clean', sound, { destination: octx.destination, delayTime, engine });
   const plan = buildPerformancePlan(timeline);
   for (let i = 0; i < timeline.events.length; i++) {
     const ev = timeline.events[i];
@@ -1229,7 +1329,11 @@ export async function renderRiffOffline(riff, options = {}) {
     const scale = 0.98 / peak;
     for (const ch of channels) for (let i = 0; i < ch.length; i++) ch[i] *= scale;
   }
-  return { channels, sampleRate, durationSec, timeline, peak };
+  return {
+    channels, sampleRate, durationSec, timeline, peak, engine,
+    sampleVoices: amp.sampleVoiceCount,
+    proceduralVoices: amp.proceduralVoiceCount,
+  };
 }
 
 export function audioBufferToChannels(buffer) {

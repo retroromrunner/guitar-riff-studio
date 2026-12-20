@@ -23,6 +23,10 @@ import { exportMidi, midiProgramForPreset, TICKS_PER_QUARTER } from '../public/j
 import { encodeWav, decodeWav } from '../public/js/wav.js';
 import { RiffStoreClient, generateId, stripLocal, LOCAL_RIFFS_KEY, WORKING_RIFF_KEY } from '../public/js/storage.js';
 import { createRiffServer, sanitizeRiff, RiffStore } from '../server.js';
+import {
+  ENGINES, DEFAULT_ENGINE, normalizeEngine, bankForPreset, chooseSample,
+  loadSampleManifest, preloadSampleBank, getDecodedBank, getSampleForNote,
+} from '../public/js/samples.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -817,13 +821,22 @@ test('server: static assets, API CRUD, sanitisation, persistence across restart 
     const html = await home.text();
     assert.match(html, /Guitar Riff Studio/);
     assert.match(html, /id="fretboard-wrap"/);
-    for (const asset of ['/styles.css', '/js/app.js', '/js/synth.js', '/js/theory.js', '/js/timeline.js', '/js/library.js', '/js/midi.js', '/js/wav.js', '/js/storage.js', '/js/transport.js', '/sw.js', '/manifest.webmanifest', '/icon.svg']) {
+    for (const asset of ['/styles.css', '/js/app.js', '/js/synth.js', '/js/samples.js', '/js/theory.js', '/js/timeline.js', '/js/library.js', '/js/midi.js', '/js/wav.js', '/js/storage.js', '/js/transport.js', '/sw.js', '/manifest.webmanifest', '/icon.svg', '/samples/manifest.json']) {
       const r = await fetch(base + asset);
       assert.equal(r.status, 200, asset);
       assert.ok((await r.arrayBuffer()).byteLength > 100, asset);
     }
     const sw = await fetch(base + '/sw.js');
     assert.equal(sw.headers.get('service-worker-allowed'), '/');
+    const sampleWav = await fetch(base + '/samples/guitar/g40_rr1.wav');
+    assert.equal(sampleWav.status, 200);
+    assert.equal(sampleWav.headers.get('content-type'), 'audio/wav');
+    assert.ok((await sampleWav.arrayBuffer()).byteLength > 100000);
+    for (const doc of ['/samples/ATTRIBUTION.md', '/samples/guitar/LICENSE.txt', '/samples/bass/README.txt']) {
+      const r = await fetch(base + doc);
+      assert.equal(r.status, 200, doc);
+      assert.match(await r.text(), /CC0|FreePats|Growlybass|Karoryfer/i, doc);
+    }
     assert.equal((await fetch(base + '/does-not-exist.js')).status, 404);
     assert.equal((await fetch(base + '/some/spa/route')).status, 200);
     // Path traversal is blocked.
@@ -882,6 +895,7 @@ test('server: static assets, API CRUD, sanitisation, persistence across restart 
     assert.equal(s.key.scale, 'minorPentatonic');
     assert.equal(s.key.chord, 'none');
     assert.equal(s.sound.preset, 'clean');
+    assert.equal(s.sound.engine, 'procedural');
     assert.equal(s.sound.gain, 1);
     assert.equal(s.sound.distortion, 0);
     assert.equal(s.defaultDuration, 0.5);
@@ -1059,4 +1073,232 @@ test('storage: offline saves queue locally and sync when the network returns', a
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+
+// ---------------------------------------------------------------------------
+// Optional sample engine: CC0 bank provenance, selection, loading and sanitising
+// ---------------------------------------------------------------------------
+test('samples: CC0 manifest, licence files and WAV assets are complete and valid', async () => {
+  const sampleRoot = path.resolve('public/samples');
+  const manifest = JSON.parse(await fs.readFile(path.join(sampleRoot, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.sampleRate, 44100);
+  assert.equal(manifest.bits, 16);
+  assert.equal(manifest.channels, 1);
+  assert.deepEqual(Object.keys(manifest.banks).sort(), ['bass', 'guitar']);
+  const expectedRoots = {
+    guitar: [40, 45, 48, 50, 52, 55, 59, 61, 64, 67, 71, 74, 77, 80, 85],
+    bass: [25, 28, 30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 60, 63],
+  };
+  let totalBytes = 0;
+  for (const id of ['guitar', 'bass']) {
+    const bank = manifest.banks[id];
+    assert.equal(bank.license, 'CC0-1.0');
+    assert.equal(bank.gain, 1);
+    assert.equal(bank.maxShiftSemitones, 7);
+    assert.deepEqual(bank.notes.map((n) => n.midi), expectedRoots[id]);
+    for (const rel of [bank.licenseFile, bank.readmeFile]) {
+      const text = await fs.readFile(path.join(sampleRoot, rel), 'utf8');
+      if (rel.endsWith('LICENSE.txt')) assert.match(text, /CC0 1\.0 Universal/);
+    }
+    for (const note of bank.notes) {
+      assert.ok(note.name && Number.isFinite(note.tuningCents));
+      assert.ok(Math.abs(note.tuningCents) <= 35, `${id}/${note.name} tuning ${note.tuningCents}`);
+      assert.deepEqual(note.samples.map((s) => s.roundRobin), [1, 2]);
+      for (const sample of note.samples) {
+        assert.equal(sample.file, `${id}/${id === 'guitar' ? 'g' : 'b'}${note.midi}_rr${sample.roundRobin}.wav`);
+        assert.ok(Number.isFinite(sample.tuningCents) && Math.abs(sample.tuningCents) <= 35);
+        assert.ok(sample.tuningScore === undefined || sample.tuningScore > 0.8);
+        const bytes = await fs.readFile(path.join(sampleRoot, sample.file));
+        totalBytes += bytes.length;
+        // 16-bit mono 44.1 kHz PCM WAV header.
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const tag = (o) => String.fromCharCode(view.getUint8(o), view.getUint8(o + 1), view.getUint8(o + 2), view.getUint8(o + 3));
+        assert.equal(tag(0), 'RIFF'); assert.equal(tag(8), 'WAVE'); assert.equal(tag(36), 'data');
+        assert.equal(view.getUint16(20, true), 1);
+        assert.equal(view.getUint16(22, true), 1);
+        assert.equal(view.getUint32(24, true), 44100);
+        assert.equal(view.getUint16(34, true), 16);
+        const dataSize = view.getUint32(40, true);
+        assert.equal(44 + dataSize, bytes.length);
+        const decoded = decodeWav(new Uint8Array(bytes));
+        assert.equal(decoded.channels.length, 1);
+        const expectedDuration = id === 'guitar' ? 2.0 : 1.8;
+        assert.ok(Math.abs(decoded.durationSec - expectedDuration) <= 0.002, `${sample.file} duration ${decoded.durationSec}`);
+        let sum = 0; let peak = 0;
+        for (const v of decoded.channels[0]) {
+          assert.ok(Number.isFinite(v));
+          sum += v * v; if (Math.abs(v) > peak) peak = Math.abs(v);
+        }
+        const rms = Math.sqrt(sum / decoded.channels[0].length);
+        assert.ok(rms > 0.02, `${sample.file} rms ${rms}`);
+        assert.ok(peak > 0.5 && peak <= 0.91, `${sample.file} peak ${peak}`);
+        // Tail fades to near silence so notes never end on a click.
+        const tail = Math.abs(decoded.channels[0][decoded.channels[0].length - 1]);
+        assert.ok(tail < 0.001, `${sample.file} tail ${tail}`);
+      }
+    }
+  }
+  // Compact bank: ~9.5 MB total, well under a 12 MB budget.
+  assert.ok(totalBytes > 8000000 && totalBytes < 12000000, `bank size ${totalBytes}`);
+  const attribution = await fs.readFile(path.join(sampleRoot, 'ATTRIBUTION.md'), 'utf8');
+  assert.match(attribution, /CC0 1\.0 Universal/);
+  assert.match(attribution, /FreePats/);
+  assert.match(attribution, /Growlybass/);
+  assert.match(attribution, /sounding/);
+});
+
+test('samples: selection picks nearest root, round robins, compensates tuning and falls back', async () => {
+  assert.deepEqual(ENGINES, ['procedural', 'sample']);
+  assert.equal(DEFAULT_ENGINE, 'procedural');
+  assert.equal(normalizeEngine('sample'), 'sample');
+  assert.equal(normalizeEngine('procedural'), 'procedural');
+  assert.equal(normalizeEngine('nonsense'), 'procedural');
+  assert.equal(normalizeEngine(undefined), 'procedural');
+  for (const preset of ['clean', 'overdrive', 'distortion']) assert.equal(bankForPreset(preset), 'guitar');
+  assert.equal(bankForPreset('bass'), 'bass');
+
+  const manifest = JSON.parse(await fs.readFile(path.resolve('public/samples/manifest.json'), 'utf8'));
+  // Guitar: every note in the app's E2..E6 range is covered within 3 semitones.
+  for (let midi = 40; midi <= 88; midi++) {
+    const c = chooseSample(manifest.banks.guitar, midi, { variation: 0 });
+    assert.ok(c, `guitar midi ${midi} covered`);
+    assert.ok(Math.abs(c.semitones) <= 3, `guitar midi ${midi} shift ${c.semitones}`);
+    assert.ok(Math.abs(c.playbackRate - 2 ** ((c.semitones * 100 - c.tuningCents + c.detuneCents) / 1200)) < 1e-12);
+  }
+  // Bass: main/sub layer range covered; high notes beyond A#4 fall back.
+  for (let midi = 28; midi <= 70; midi++) {
+    const c = chooseSample(manifest.banks.bass, midi, { variation: 0 });
+    assert.ok(c && Math.abs(c.semitones) <= 7, `bass midi ${midi} covered`);
+  }
+  for (const midi of [71, 76, 88]) assert.equal(chooseSample(manifest.banks.bass, midi, { variation: 0 }), null);
+  assert.equal(chooseSample(manifest.banks.guitar, 20), null);
+  assert.equal(chooseSample(null, 60), null);
+  // Bass 40 (open low E in app tuning) comes from D#2 root 39 (up one semitone).
+  const bassE = chooseSample(manifest.banks.bass, 40, { variation: 0 });
+  assert.equal(bassE.rootMidi, 39);
+  assert.equal(bassE.semitones, 1);
+  assert.equal(bassE.sample.file, 'bass/b39_rr1.wav');
+  // Round robin alternates by variation and adds deterministic micro-variation.
+  const a = chooseSample(manifest.banks.guitar, 64, { variation: 0 });
+  const b = chooseSample(manifest.banks.guitar, 64, { variation: 1 });
+  const c = chooseSample(manifest.banks.guitar, 64, { variation: 2 });
+  assert.equal(a.sample.file, 'guitar/g64_rr1.wav');
+  assert.equal(b.sample.file, 'guitar/g64_rr2.wav');
+  assert.equal(c.sample.file, 'guitar/g64_rr1.wav');
+  assert.notEqual(a.playbackRate, c.playbackRate);
+  assert.notEqual(a.gain, c.gain);
+  assert.ok(a.gain >= 0.975 && a.gain <= 1.025);
+  // Positive measured tuningCents (sharp recording) lowers playbackRate.
+  const rootNote = manifest.banks.bass.notes.find((n) => n.midi === 28);
+  const bassRoot = chooseSample(manifest.banks.bass, 28, { variation: 0 });
+  assert.equal(bassRoot.tuningCents, rootNote.samples[0].tuningCents);
+  const noTuningCents = 2 ** ((bassRoot.detuneCents) / 1200);
+  assert.ok(bassRoot.playbackRate < noTuningCents, 'sharp recording is tuned down');
+  assert.ok(bassRoot.tuningCents > 20);
+});
+
+test('samples: loader decodes banks per context, caches them and drops failed files', async () => {
+  const manifest = {
+    version: 1,
+    banks: {
+      guitar: {
+        label: 'Mock guitar', license: 'CC0-1.0', gain: 0.9, maxShiftSemitones: 7,
+        notes: [
+          { midi: 60, name: 'C4', tuningCents: 5, samples: [
+            { file: 'guitar/good_rr1.wav', roundRobin: 1, tuningCents: 5 },
+            { file: 'guitar/bad_rr2.wav', roundRobin: 2, tuningCents: 5 },
+          ] },
+          { midi: 62, name: 'D4', tuningCents: -3, samples: [
+            { file: 'guitar/d_rr1.wav', roundRobin: 1, tuningCents: -3 },
+          ] },
+        ],
+      },
+      bass: { label: 'Mock bass', license: 'CC0-1.0', gain: 1, maxShiftSemitones: 7, notes: [] },
+    },
+  };
+  const fetched = [];
+  const mockFetch = async (url) => {
+    fetched.push(url);
+    if (url === 'https://mock.test/manifest.json') {
+      return { ok: true, status: 200, json: async () => manifest };
+    }
+    if (url.endsWith('bad_rr2.wav')) return { ok: false, status: 500 };
+    return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) };
+  };
+  let decodes = 0;
+  const ctx = {
+    decodeAudioData(buf, ok) {
+      decodes++;
+      return Promise.resolve({ duration: 2, sampleRate: 44100, marker: decodes });
+    },
+  };
+  const warn = console.warn; const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const bank = await preloadSampleBank(ctx, 'guitar', {
+      forceReload: true, manifestUrl: 'https://mock.test/manifest.json',
+      sampleBaseUrl: 'https://mock.test/samples/', fetch: mockFetch,
+    });
+    assert.ok(bank);
+    assert.equal(bank.id, 'guitar');
+    assert.equal(bank.totalSamples, 3);
+    assert.equal(bank.loadedSamples, 2);
+    assert.equal(bank.failed.length, 1);
+    assert.match(bank.failed[0], /bad_rr2\.wav/);
+    assert.equal(bank.notes.length, 2);
+    // Failed round robin leaves the surviving take in the root's list.
+    assert.equal(bank.notes[0].samples.length, 1);
+    assert.equal(getSampleForNote(ctx, 'clean', 60, { variation: 1 }).sample.file, 'guitar/good_rr1.wav');
+    assert.equal(getSampleForNote(ctx, 'overdrive', 62, { variation: 0 }).sample.file, 'guitar/d_rr1.wav');
+    assert.equal(getSampleForNote(ctx, 'bass', 60), null);
+    assert.equal(getDecodedBank(ctx, 'guitar'), bank);
+    // Loading again for the same context reuses the decoded bank.
+    const countBefore = fetched.length;
+    const again = await preloadSampleBank(ctx, 'guitar', {
+      forceReload: true, manifestUrl: 'https://mock.test/manifest.json',
+      sampleBaseUrl: 'https://mock.test/samples/', fetch: mockFetch,
+    });
+    assert.equal(again, bank);
+    assert.equal(fetched.length, countBefore);
+    // A different context decodes its own AudioBuffers.
+    const ctx2 = { decodeAudioData() { return Promise.resolve({ duration: 2, sampleRate: 44100, marker: 'ctx2' }); } };
+    const bank2 = await preloadSampleBank(ctx2, 'guitar', {
+      forceReload: true, manifestUrl: 'https://mock.test/manifest.json',
+      sampleBaseUrl: 'https://mock.test/samples/', fetch: mockFetch,
+    });
+    assert.ok(bank2);
+    assert.equal(bank2.notes[0].samples[0].buffer.marker, 'ctx2');
+    assert.equal(bank.notes[0].samples[0].buffer.marker, 1);
+    // Manifest failure resolves to null and leaves the context without a bank;
+    // the failure is not cached globally, so a later valid load still works.
+    const failCtx = { decodeAudioData() { throw new Error('should not decode'); } };
+    const failed = await preloadSampleBank(failCtx, 'bass', {
+      forceReload: true, manifestUrl: 'https://mock.test/missing.json',
+      sampleBaseUrl: 'https://mock.test/samples/', fetch: async () => ({ ok: false, status: 404 }),
+    });
+    assert.equal(failed, null);
+    assert.equal(getDecodedBank(failCtx, 'bass'), null);
+    const recovered = await loadSampleManifest({
+      forceReload: true, manifestUrl: 'https://mock.test/manifest.json', fetch: mockFetch,
+    });
+    assert.equal(recovered.banks.guitar.label, 'Mock guitar');
+    assert.match(warnings.join('\n'), /Sample bank "guitar".*1 file\(s\) failed/);
+    assert.match(warnings.join('\n'), /Sample bank "bass" unavailable/);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('server: sanitizeRiff keeps only supported engine values and defaults to procedural', () => {
+  const sample = sanitizeRiff({ name: 'Sample', sound: { preset: 'overdrive', engine: 'sample' }, steps: [{ duration: 1, notes: [{ string: 1, fret: 0 }] }] });
+  assert.equal(sample.sound.engine, 'sample');
+  assert.equal(sample.sound.preset, 'overdrive');
+  for (const bad of ['midi', 'sampler', '', null, undefined, 5]) {
+    const out = sanitizeRiff({ name: 'Fallback', sound: { preset: 'clean', engine: bad }, steps: [{ duration: 1, notes: [{ string: 6, fret: 0 }] }] });
+    assert.equal(out.sound.engine, 'procedural', `engine ${String(bad)}`);
+  }
+  const legacy = sanitizeRiff({ name: 'Legacy', steps: [{ duration: 1, notes: [{ string: 6, fret: 0 }] }] });
+  assert.equal(legacy.sound.engine, 'procedural');
 });
