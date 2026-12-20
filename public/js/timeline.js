@@ -70,7 +70,12 @@ export function buildTimeline(steps, options = {}) {
       startSec: startBeat * beatSec,
       endSec: endBeat * beatSec,
       durationSec: (endBeat - startBeat) * beatSec,
-      notes: (step.notes || []).map((n) => ({ string: n.string, fret: n.fret })),
+      notes: (step.notes || []).map((n) => {
+        const note = { string: n.string, fret: n.fret };
+        if (Number.isFinite(Number(n.velocity)) && n.velocity !== null && n.velocity !== undefined) note.velocity = Number(n.velocity);
+        if (typeof n.articulation === 'string' && n.articulation && n.articulation !== 'normal') note.articulation = n.articulation;
+        return note;
+      }),
       isRest: !step.notes || step.notes.length === 0,
     });
     cursor = straightEnd;

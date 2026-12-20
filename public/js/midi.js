@@ -63,13 +63,21 @@ export function exportMidi(riff, options = {}) {
   for (const ev of timeline.events) {
     if (ev.isRest) continue;
     const startTick = Math.round(ev.startBeat * division);
-    const endTick = Math.max(startTick + 1, Math.round(ev.endBeat * division));
+    const fullEndTick = Math.max(startTick + 1, Math.round(ev.endBeat * division));
     for (const n of ev.notes) {
       const open = STRING_OPEN[n.string];
       if (open === undefined) continue;
       const midi = open + Number(n.fret);
       if (midi < 0 || midi > 127) continue;
-      const velocity = 96;
+      // Dynamic velocity (defaults to the classic 96 when the note has none).
+      const rawVel = Number(n.velocity);
+      const velocity = Number.isFinite(rawVel) && n.velocity !== null && n.velocity !== undefined
+        ? Math.min(127, Math.max(1, Math.round(rawVel * 127)))
+        : 96;
+      // Palm-muted chugs are written as shorter notes; GM gear ignores the rest.
+      const endTick = n.articulation === 'palmMute'
+        ? Math.max(startTick + 1, startTick + Math.round((fullEndTick - startTick) * 0.55))
+        : fullEndTick;
       events.push({ tick: startTick, order: 5, bytes: [0x90, midi, velocity] });
       events.push({ tick: endTick, order: 4, bytes: [0x80, midi, 0] });
       noteCount++;

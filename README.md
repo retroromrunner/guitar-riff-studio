@@ -42,8 +42,9 @@ After the first load, a service worker caches the app shell so it keeps opening 
 
 ### Amp rack — four synthesised instruments
 Built from scratch in `public/js/synth.js` using Web Audio only:
-- Plucked strings are **extended Karplus–Strong** physical models (filtered-noise excitation, pick-position comb, fractional-delay tuning correction via `playbackRate`, per-string pick transient, adjustable T60).
-- The amplifier chain is `high-pass → drive pre-gain → 4× oversampled tanh waveshaper → DC blocker → low shelf → two peaking EQs → cabinet low-pass → high shelf → parallel dry / tempo-synced delay / generated convolution reverb → compressor → master`. The **Bass** preset adds a sub-octave string layer.
+- Plucked strings are **extended Karplus–Strong** physical models. Each note is synthesised from a harmonic excitation shaped by fractional pick position and velocity (plus a little shaped pick/friction noise), fed into a delay loop with an **allpass fractional-delay correction** and adaptive one-pole damping so pitch is accurate and natural high-frequency decay does not collapse sustain at high frets. Wound vs plain strings, fret position, pick strength, articulation and a 4-step repeated-note variation all change the generated waveform.
+- The amplifier chain is a **two-stage nonlinear amp**: `input trim → pickup/body/cable filters → pre-emphasis → stage 1 biased oversampled waveshaper → inter-stage high/low-pass shaping → stage 2 biased oversampled waveshaper → DC blocker → tone stack (low shelf, two peaking EQs, tone low-pass, high shelf) → procedural speaker-cabinet convolution + resonances → parallel dry / tempo-synced delay / generated convolution reverb → preset-tuned compressor → master`. Each preset has its own voicing, cabinet impulse, compression curve and drive structure; **Bass** adds a filtered sub-octave string layer and a darker cabinet.
+- **Note feel** (per selected note in the tab): pick strength 20–100% (soft/hard velocity) and articulations **Normal / PM (palm mute) / H.O. (hammer-on) / P.O. (pull-off) / Slide**, marked in the tab as subtle velocity styling and small `PM`, `H`, `P`, `/` badges. Hammer-ons/pull-offs only become legato when the previous note on the same string is adjacent and in the right direction; slides glide in from the adjacent note (or a nearby fret when standalone).
 
 | Preset | Character | GM program (MIDI export) |
 | --- | --- | --- |
@@ -99,8 +100,8 @@ Every example is an original 16-beat phrase (four 4/4 bars) stored as editable d
 - **Service worker** (`public/sw.js`): network-first for static shell assets with cache fallback; `/api/` responses are never cached. Opening the app with the server down restores the UI, the working copy and the locally mirrored library, and all audio/MIDI/WAV features still work.
 
 ### Exports
-- **MIDI (.mid)**: Standard MIDI File format 0, 480 PPQ, one track, tempo and time-signature meta events, GM program for the active preset, swing-adjusted note on/off events with matching gaps, and End-of-Track at the end of the riff. Downloads directly from the browser.
-- **WAV (.wav)**: the riff is re-rendered note-for-note through the same amp chain in an `OfflineAudioContext` (44.1 kHz, 16-bit stereo PCM) and downloaded as a `.wav` (0.06 s lead-in, one pass of the riff, 2.4 s reverb/delay tail). Playback speed, count-in and metronome are intentionally not included.
+- **MIDI (.mid)**: Standard MIDI File format 0, 480 PPQ, one track, tempo and time-signature meta events, GM program for the active preset, swing-adjusted note on/off events with matching gaps, and End-of-Track at the end of the riff. Per-note velocity is exported (`round(velocity × 127)`, clamped 1–127; default 96), and palm-muted notes get a shortened note-off (55% of the step, minimum 1 tick). Hammer-ons, pull-offs and slides keep the written duration; they are not encoded as MIDI legato/bend data. Downloads directly from the browser.
+- **WAV (.wav)**: the riff is re-rendered note-for-note through the same performance plan and amp chain in an `OfflineAudioContext` (44.1 kHz, 16-bit stereo PCM, peak-guarded below full scale) and downloaded as a `.wav` (0.06 s lead-in, one pass of the riff, 2.4 s reverb/delay tail). Velocity, palm mute, hammer-on/pull-off, slide glide and repeated-note variation are included, identical to live playback. Playback speed, count-in and metronome are intentionally not included.
 
 ---
 
@@ -123,6 +124,8 @@ Every example is an original 16-beat phrase (four 4/4 bars) stored as editable d
 | Toggle loop | `L` or Loop button |
 | Select a step / range | Click a tab header or beat label / `Shift`+click another header |
 | Select a note | Click its number in the tab |
+| Change selected note pick strength | Note feel slider in the editor toolbar (20–100%) |
+| Set selected note articulation | Normal / PM / H.O. / P.O. / Slide buttons next to the slider |
 | Clear selection / range | `Esc` |
 | Hide/show theory helper | "Hide" in the panel or "Theory" in the top bar |
 | Tempo | Number input (40–240), − / + buttons, slider |
@@ -162,6 +165,8 @@ Stored file:
       "sound": { "preset": "overdrive", "gain": 0.78, "distortion": 0.55, "tone": 0.6, "reverb": 0.18, "delay": 0.12, "sustain": 0.6 },
       "steps": [
         { "duration": 0.5, "notes": [{ "string": 6, "fret": 0 }] },
+        { "duration": 0.5, "notes": [{ "string": 6, "fret": 3, "velocity": 0.85, "articulation": "palmMute" }] },
+        { "duration": 0.5, "notes": [{ "string": 2, "fret": 5, "articulation": "hammerOn" }] },
         { "duration": 0.5, "notes": [] }
       ],
       "createdAt": "2026-…",
@@ -171,7 +176,7 @@ Stored file:
 }
 ```
 
-`duration` is in quarter-note beats (`0.25`, `0.5`, `1`, `2`); `string` is 1 (high e) to 6 (low E); `fret` is 0–24. Notes inside a step are stored sorted by string. Static files are served from `public/` with path-traversal protection; extension-less paths fall back to the SPA shell.
+`duration` is in quarter-note beats (`0.25`, `0.5`, `1`, `2`); `string` is 1 (high e) to 6 (low E); `fret` is 0–24. Notes inside a step are stored sorted by string. Notes also accept two optional, backwards-compatible fields: `velocity` (pick strength `0.05`–`1`, rounded to 2 decimals; omitted means the default `96/127` ≈ 0.76) and `articulation` (`palmMute`, `hammerOn`, `pullOff`, `slide`; `normal` is omitted). Legacy `{ "string", "fret" }` riffs load and play unchanged; the server clamps velocity, strips invalid/unknown articulations and keeps old files valid. Static files are served from `public/` with path-traversal protection; extension-less paths fall back to the SPA shell.
 
 ---
 
@@ -179,7 +184,7 @@ Stored file:
 
 ```
 server.js                 Node HTTP server, static files, JSON API, RiffStore, sanitizeRiff
-package.json              start / test / test:e2e scripts (no dependencies)
+package.json              start / test / test:e2e / compare scripts (no dependencies)
 public/
   index.html              App shell markup
   styles.css              Dark studio theme, responsive layout (1440 → 390 px)
@@ -190,15 +195,17 @@ public/
     app.js                UI controller, state, editor actions, undo/redo, library, exports, keyboard
     theory.js             Tuning, MIDI/note helpers, scales, chords, classification
     timeline.js           Tempo/speed/swing timeline, metronome & count-in clicks, bar layout
-    synth.js              Karplus-Strong plucks, amp chain, presets, reverb IR, offline render
+    synth.js              Extended Karplus-Strong plucks, two-stage amp + cab IR, performance plan, offline render
     transport.js          Look-ahead PlaybackEngine (play/pause/resume/stop/live timing)
     storage.js            RiffStoreClient: server sync + localStorage mirror + pending queue
     library.js            Six original example riffs
     midi.js               Format-0 MIDI writer
     wav.js                PCM WAV encoder + decoder (used by tests)
 test/
-  unit.test.mjs           16 Node tests (theory, timeline, synth, WAV, MIDI, server, storage)
-  e2e.mjs                 Playwright browser end-to-end suite (20 checks)
+  unit.test.mjs           21 Node tests (theory, timeline, synth, feel dynamics, WAV, MIDI, server, storage)
+  e2e.mjs                 Playwright browser end-to-end suite (22 checks)
+  compare.mjs             Old-vs-new engine comparison + WAV sample generator
+  legacy/synth-v1.js      Frozen v1 engine used only by the comparison harness
 data/riffs.json           Created on first save (override with RIFFS_FILE)
 ```
 
@@ -212,15 +219,17 @@ data/riffs.json           Created on first save (override with RIFFS_FILE)
 npm test
 ```
 
-Runs `node --test test/unit.test.mjs` (16 tests, ~0.7 s):
+Runs `node --test test/unit.test.mjs` (21 tests, ~1 s):
 
 - **Theory**: every scale's pitch classes and note names, chord tones, classification of each example riff.
 - **Timeline**: tempo/speed/beat lengths, swing offsets (straight → dotted limits), metronome click placement and accents, count-in length for 4/4, 3/4 and 6/8, invalid/out-of-range tempo handling.
 - **Library**: six valid examples, original names/styles, 16-beat 4/4 phrases, valid string/fret/duration/sound data.
-- **Synthesis**: every pluck is audible and decays; detected pitch within 15 cents for MIDI notes 40–96 across all four presets; each preset produces a distinct waveform signature and `ampSettings`; bass adds sub-octave energy.
+- **Synthesis**: every pluck is audible and decays; detected pitch within 15 cents for MIDI notes 40–96 across all four presets; each preset produces a distinct waveform signature and `ampSettings`; bass adds sub-octave energy; hard vs soft velocity changes brightness; repeated notes vary deterministically across a 4-step cycle; wound vs plain strings differ at the same pitch.
+- **Articulations & performance plan**: palm mute is tightly damped; hammer-ons/pull-offs are darker; legato articulations stay in tune; hammer-on/pull-off/slide resolution, fallback rules, legato overlap, velocity clamping and variation cycling are verified; timeline forwards optional note fields.
+- **MIDI dynamics**: per-note velocity scaling/clamping and shortened palm-mute note-offs are parsed from exported bytes.
 - **WAV**: encode/decode round-trip of 16-bit stereo PCM.
-- **MIDI**: parser validation — header, division, tempo/time-signature meta, GM programs, note count and ticks, swing-adjusted timing, all six examples.
-- **Server**: static assets, traversal protection, API CRUD, sanitisation, 409 duplicates, persistence across store instances, corrupt-file backup, restart survival.
+- **MIDI**: parser validation — header, division, tempo/time-signature meta, GM programs, note count and ticks, swing-adjusted timing, per-note velocity and palm-mute lengths, all six examples.
+- **Server**: static assets, traversal protection, API CRUD, sanitisation (including velocity clamping and articulation stripping), 409 duplicates, persistence across store instances, corrupt-file backup, restart survival.
 - **Client store**: offline queue, sync on reconnect, 409 fallback, delete queue, working copy.
 
 ### Browser end-to-end tests (Playwright, external tooling only)
@@ -236,41 +245,58 @@ cd /path/to/guitar-riff-studio
 PLAYWRIGHT_MODULE=/tmp/grs-test/node_modules/playwright/index.mjs npm run test:e2e
 ```
 
-Screenshots and exported files are written to `/tmp/grs-artifacts` (override with `GRS_ARTIFACTS`). The suite starts its own server on a random port with a temporary `RIFFS_FILE`, then runs 20 checks covering:
+Screenshots and exported files are written to `/tmp/grs-artifacts` (override with `GRS_ARTIFACTS`). The suite starts its own server on a random port with a temporary `RIFFS_FILE`, then runs 22 checks covering:
 
 1. Homepage load, rendered fretboard (6 × 25 frets), tab, transport, amp, library and controls.
 2. Scale/root/chord highlighting counts against independently computed values, chip lists, highlight toggle, hover note name/octave/Hz/MIDI readout.
 3. Fretboard writing, scale-lock rejection with toast, auto-advance, note preview voice, undo/redo, note selection highlighting.
 4. Editor: durations, Shift-click chords and note toggling, rests, insert/delete step, range copy/paste, remove note (button, keyboard, double-click), keyboard shortcuts, auto-advance off.
-5. Offline renders: finite stereo 44.1 kHz audio, non-silent for all four presets, distinct loudness/crest/brightness/sub-octave signatures, pitch within 12 cents at five fretboard positions, and measurable effects of every amp knob (tone, gain, drive, reverb, delay, sustain).
-6. Tempo timing measured from rendered audio onsets at 90 / 180 / 240 BPM (ratio 2:1, onset gaps), plus speed multiplier.
-7. Live playback through an `AnalyserNode` tap: non-silent audio throughout, loop passes ≥ 2, pause freezes position and suspends context, resume, live tempo and speed changes, stop releases voices, non-loop auto-stop.
-8. Count-in (4/4 and 6/8, one bar of clicks before bar 1) and metronome click scheduling.
-9. Library example load (tempo/preset/knobs/theory/style UI), edits, Save to JSON file, card metadata, reload restoring working copy.
-10. Fresh browser profile loading the saved riff from the server, Save As copy, delete confirmation, semantics of delete.
-11. Real server process restart: riff still on disk and served/reloaded afterwards.
-12. Offline save via `context.setOffline(true)`: local queue + pending badge, further offline edit, reconnect sync of the latest state, server + disk verification.
-13. MIDI download parsed independently: header, program, tempo, meter, pitch set, note count, ordering, EOT tick.
-14. WAV download parsed independently: RIFF/fmt/data chunks, stereo 44.1 kHz 16-bit, duration, RMS/peak, stereo width, lead-in silence.
-15. Service worker offline reload: cached shell, local library mirror, audio rendering still available, online recovery.
-16. Keyboard shortcuts (Space play/pause, typing spaces in inputs, Ctrl+S), tempo clamping/buttons/slider, 3/4, 6/8 & 4/4 timelines, swing label/state, preset switching, knob UI, audition chord.
-17. Responsive layout at 1440, 1100, 820 and 390 px: no document or element overflow outside intentional fretboard/tab scrollers.
-18. Console hygiene: zero unexpected console errors, HTTP error responses or uncaught exceptions during the whole run.
+5. Note feel controls: disabled without selection, 76% default, slider preview/commit, soft/hard classes, PM/H/O/P/O/Slide markers and aria state, undo/redo, server save + reload round-trip, cleanup, and offline audio checks (hard picking louder/brighter, palm mute damped, legato run darker).
+6. Offline renders: finite stereo 44.1 kHz audio, non-silent for all four presets, distinct loudness/crest/brightness/sub-octave signatures, pitch within 12 cents at five fretboard positions, and measurable effects of every amp knob (tone, gain, drive, reverb, delay, sustain).
+7. Tempo timing measured from rendered audio onsets at 90 / 180 / 240 BPM (ratio 2:1, onset gaps), plus speed multiplier.
+8. Live playback through an `AnalyserNode` tap: non-silent audio throughout, loop passes ≥ 2, pause freezes position and suspends context, resume, live tempo and speed changes, stop releases voices, non-loop auto-stop.
+9. Count-in (4/4 and 6/8, one bar of clicks before bar 1) and metronome click scheduling.
+10. Live-vs-WAV consistency: instruments `ref.triggerNote` during real playback and verifies every note's pitch, velocity, articulation, from-pitch, variation, legato overlap, onset and duration matches the performance plan used by offline rendering, including legato fallbacks.
+11. Library example load (tempo/preset/knobs/theory/style UI), edits, Save to JSON file, card metadata, reload restoring working copy.
+12. Fresh browser profile loading the saved riff from the server, Save As copy, delete confirmation, semantics of delete.
+13. Real server process restart: riff still on disk and served/reloaded afterwards.
+14. Offline save via `context.setOffline(true)`: local queue + pending badge, further offline edit, reconnect sync of the latest state, server + disk verification.
+15. MIDI download parsed independently: header, program, tempo, meter, pitch set, note count, ordering, EOT tick.
+16. WAV download parsed independently: RIFF/fmt/data chunks, stereo 44.1 kHz 16-bit, duration, RMS/peak, stereo width, lead-in silence.
+17. Service worker offline reload: cached shell, local library mirror, audio rendering still available, online recovery.
+18. Keyboard shortcuts (Space play/pause, typing spaces in inputs, Ctrl+S), tempo clamping/buttons/slider, 3/4, 6/8 & 4/4 timelines, swing label/state, preset switching, knob UI, audition chord.
+19. Responsive layout at 1440, 1100, 820 and 390 px: no document or element overflow outside intentional fretboard/tab scrollers.
+20. Console hygiene: zero unexpected console errors, HTTP error responses or uncaught exceptions during the whole run.
 
-All 20 e2e checks and all 16 unit tests pass.
+All 22 e2e checks and all 21 unit tests pass.
+
+### Old-vs-new engine comparison + WAV samples
+
+```bash
+PLAYWRIGHT_MODULE=/tmp/grs-test/node_modules/playwright/index.mjs npm run compare
+# optional: npm run compare -- --out /path/to/output
+```
+
+`test/compare.mjs` renders the same riffs through the frozen v1 engine (`test/legacy/synth-v1.js`) and the current v2 engine in headless Chromium (real `OfflineAudioContext`), checks 27 objective assertions, writes `metrics.json` plus 8 short WAV samples (`{clean,overdrive,distortion,bass}-{old,new}.wav`, 3.65 s expressive riff) and exits non-zero if an improvement regresses. Default output directory: `/tmp/grs-artifacts/compare` (override with `GRS_COMPARE_OUT` or `--out`). It measures:
+
+- pitch error across the fretboard (E2 → E6), clean envelope, attack rise, spectral centroid and HF decay;
+- per-preset loudness/peak/crest/centroid/high-band/top-end (>5 kHz)/sub-octave signatures and tone-knob response;
+- repeated-note variation (CV of attack HF/centroid), string-dependent timbre at the same pitch, velocity response, palm-mute damping, legato-run darkness and slide pitch glide. v1 renders each of these "feel" variants identically (0 waveform difference) while v2 measurably changes the audio.
 
 ---
 
 ## Known limitations & non-goals
 
-- **Synthesised instruments, not samples.** Guitars/bass are physically-modelled plucks through a procedural amp chain; they are stylised and not indistinguishable from real recordings. The “Spring reverb”, cabinets and mic positions are approximations via biquads/convolution, not measured impulse responses.
+- **Synthesised instruments, not samples.** Guitars/bass are extended Karplus–Strong plucks with a deterministic harmonic excitation through a procedural two-stage amp chain; they are stylised and not indistinguishable from real recordings. The reverb, speaker cabinets and pickup/body filters are approximations via biquads/convolution, not measured impulse responses or circuit models.
+- **Remaining artificialities in the guitar model**: there is no true 3D body/neck model, string stiffness/inharmonicity, fret buzz/dead notes, sympathetic resonance, pickup position switching, microphone placement or feedback; two-stage waveshaping is static tanh curves + filters rather than a stateful tube circuit; the cabinet IR is a short synthetic direct impulse + reflections + diffuse noise; palm mute is a damped/filtered envelope with a thump rather than a separate palm/string interaction; hammer-ons/pull-offs are represented by a softer, darker excitation and overlapping envelope rather than finger mechanics; slide is a short `playbackRate` glide plus band-limited noise, not a continuous re-fretting model; and repeated-note variation is a deterministic 4-step cycle, so very long runs of one pitch can reveal the pattern. It sounds much more natural than raw noise-excited Karplus–Strong, but trained ears will still hear a simulation.
 - **Browser support tested in Chromium only.** The app relies on standard Web Audio (`OfflineAudioContext`, `ConvolverNode`, `DynamicsCompressorNode`, `AudioContext.suspend/resume`), `structuredClone`/`crypto.randomUUID` fallbacks, CSS `conic-gradient` and service workers; recent Firefox/Safari should work but were not part of the automated run. Audio needs a user gesture on most browsers (the first Play/preview click provides it).
-- **MIDI export is single-track format 0** with one GM program, fixed note velocities (96) and no sustain pedal, bends, dynamics or multi-part arrangement. Swing is baked into absolute ticks. Tempo is exported as the riff's written BPM (playback-speed and loop/count-in settings are not applied).
-- **WAV export renders one pass** of the riff (ignoring loop, count-in, metronome and playback speed), always 44.1 kHz 16-bit stereo with a fixed 0.06 s lead-in and 2.4 s tail. Long, low-tempo riffs at high sustain are memory-hungry during rendering (a few hundred MB transiently in the browser).
+- **MIDI export is single-track format 0** with one GM program, per-note velocities and shortened palm-mute note-offs, but no sustain pedal, bends, legato/hammer-on meta, articulation markers or multi-part arrangement. Slide glides, hammer-on/pull-off feel and repeated-note variation are therefore approximated only in the built-in synth and WAV render, not in MIDI playback on other instruments. Swing is baked into absolute ticks. Tempo is exported as the riff's written BPM (playback-speed and loop/count-in settings are not applied).
+- **WAV export renders one pass** of the riff (ignoring loop, count-in, metronome and playback speed), always 44.1 kHz 16-bit stereo with a fixed 0.06 s lead-in and 2.4 s tail, using the same performance plan as live playback (so velocity, articulations and variation match). Peak-guarding scales the whole render down if it would exceed 0.985 rather than limiting individual peaks, which can make very hot multi-voice riffs slightly quieter overall. Long, low-tempo riffs at high sustain are memory-hungry during rendering (a few hundred MB transiently in the browser).
 - **The local server is single-user and unauthenticated.** Riffs are stored in one JSON file on the machine running `node server.js`; anyone who can reach the port can read/overwrite them. Atomic writes protect against corruption, not against concurrent editors overwriting each other's changes (last write wins).
 - **Offline sync is per-browser profile.** The local mirror/pending queue lives in `localStorage` for that origin; syncing across devices/profiles happens only through the same server, and there is no conflict UI — pending local saves overwrite the server copy by id on reconnect.
 - **Theory helper is a visual guide, not a full DAW.** Scales are pitch-class sets based on C-based note names; there is no key signature spelling (e.g. D# vs Eb is always shown as a sharp), no chord inversions/voicings, no tempo automation, and the scale classifier is a heuristic returning the lowest "outside notes" count.
-- **Undo/redo covers editor operations** (notes, durations, rests, steps, paste), not amp knobs, riff name/style, tempo/swing, time signature or theory overlay changes.
+- **Undo/redo covers editor operations** (notes, durations, rests, steps, paste, note velocity/articulation), not amp knobs, riff name/style, tempo/swing, time signature or theory overlay changes.
+- **Note feel controls apply to one selected note at a time**; there is no multi-note selection or section-wide velocity/articulation paint tool, and no articulation-specific keyboard shortcut (the toolbar buttons are the way to set them).
 - **Touch chord entry**: phones/tablets have no Shift-click, so chords are built by turning Auto-advance off and tapping additional frets in the same step (documented in the toolbar tooltip); drag-and-drop note moving and multi-select of notes are not implemented.
 - **No audio recording/input, no microphone, no AudioWorklet, no VST/plugin support, no user accounts or cloud sync, no sample import, and no PDF/image export** of the tab.
 - **Playwright e2e suite is optional tooling**, not shipped as a dependency. On minimal Linux it needs extra system libraries for Chromium (the suite prints a clear message if Playwright is missing).

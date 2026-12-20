@@ -2,8 +2,7 @@
 // absolute AudioContext anchor, so timing never accumulates drift.
 
 import { buildTimeline } from './timeline.js';
-import { STRING_OPEN } from './theory.js';
-import { createAmpChain, scheduleClick, presetDefaults } from './synth.js';
+import { createAmpChain, scheduleClick, presetDefaults, buildPerformancePlan } from './synth.js';
 
 const LOOKAHEAD_SEC = 0.2;
 const TICK_MS = 25;
@@ -57,10 +56,10 @@ export class PlaybackEngine {
   }
 
   /** Preview a single fret note immediately (used when picking notes). */
-  async previewNote(midi, durationSec = 0.55) {
+  async previewNote(midi, durationSec = 0.55, options = {}) {
     try {
       await this.resumeContext();
-      if (this.amp) this.amp.preview(midi, durationSec);
+      if (this.amp) this.amp.preview(midi, durationSec, options);
     } catch (err) {
       console.warn('Preview unavailable:', err);
     }
@@ -126,6 +125,7 @@ export class PlaybackEngine {
     const timeline = buildTimeline(config.steps || [], {
       tempo: config.tempo, speed: config.speed || 1, swing: config.swing || 0, timeSignature: config.timeSignature,
     });
+    const plan = buildPerformancePlan(timeline);
     const delayTime = Math.min(0.9, Math.max(0.1, (60 / timeline.bpm) * 0.75));
     try { this.amp.delay.delayTime.setValueAtTime(delayTime, ctx.currentTime); } catch { /* ignore */ }
 
@@ -150,6 +150,7 @@ export class PlaybackEngine {
 
     const session = {
       timeline,
+      plan,
       loop: Boolean(config.loop),
       metronome: Boolean(config.metronome),
       countInStart,
@@ -196,13 +197,20 @@ export class PlaybackEngine {
       const ev = events[s.nextEventIdx];
       const when = s.eventBase + s.eventPass * s.totalSec + ev.startSec;
       if (when > horizon) break;
-      if (!ev.isRest) {
+      const notesPlan = s.plan?.[s.nextEventIdx]?.notes || [];
+      if (!ev.isRest && notesPlan.length) {
         const lateBy = Math.max(0, now - when);
         const actualWhen = Math.max(when, now + 0.003);
         const dur = Math.max(0.035, ev.durationSec - lateBy);
-        for (const n of ev.notes) {
-          const midi = STRING_OPEN[n.string] + n.fret;
-          this.amp.triggerNote(midi, actualWhen, dur, 1);
+        for (const n of notesPlan) {
+          this.amp.triggerNote(n.midi, actualWhen, dur, n.velocity, {
+            string: n.string,
+            fret: n.fret,
+            articulation: n.articulation,
+            fromMidi: n.fromMidi,
+            variation: n.variation,
+            legatoOut: n.legatoOut,
+          });
         }
       }
       s.nextEventIdx++;

@@ -231,6 +231,21 @@
               <button id="btn-redo" class="tool-btn" type="button" title="Redo (Ctrl+Shift+Z)">Redo</button>
               <button id="btn-remove-note" class="tool-btn danger" type="button" title="Remove the selected note (Delete)">Remove note</button>
             </div>
+            <div id="note-feel-controls" class="toolbar-row feel-row" role="group" aria-label="Selected note dynamics and articulation">
+              <span class="toolbar-label">Note feel</span>
+              <label class="note-velocity" title="Select a note in the tab, then set how hard it is picked">
+                <span class="sr-only">Pick strength for the selected note</span>
+                <input id="note-velocity" class="range note-velocity-range" type="range" min="20" max="100" step="1" value="76" aria-label="Pick strength for the selected note" disabled>
+                <output id="note-velocity-value" for="note-velocity">—</output>
+              </label>
+              <div id="articulation-buttons" class="segmented articulation-buttons" role="group" aria-label="Note articulation">
+                <button type="button" data-articulation="normal" aria-pressed="true" title="Normal picked note" disabled>Normal</button>
+                <button type="button" data-articulation="palmMute" aria-pressed="false" title="Palm mute — short, tight chug" disabled>PM</button>
+                <button type="button" data-articulation="hammerOn" aria-pressed="false" title="Hammer-on — legato up from the previous note on the same string" disabled>H.O.</button>
+                <button type="button" data-articulation="pullOff" aria-pressed="false" title="Pull-off — legato down from the previous note on the same string" disabled>P.O.</button>
+                <button type="button" data-articulation="slide" aria-pressed="false" title="Slide — glide in from the previous note on the same string" disabled>Slide</button>
+              </div>
+            </div>
           </div>
         </div>
         <div id="tab-wrap" class="tab-wrap"></div>

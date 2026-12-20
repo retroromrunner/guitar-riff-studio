@@ -23,6 +23,50 @@ const TUNING_LABELS = { 1: 'E4', 2: 'B3', 3: 'G3', 4: 'D3', 5: 'A2', 6: 'E2' };
 const INLAY_FRETS = new Set([3, 5, 7, 9, 12, 15, 17, 19, 21, 24]);
 const DOUBLE_INLAYS = new Set([12, 24]);
 const DEFAULT_HINT = 'Click a fret to write a note into the selected step. Shift-click a fret to build a chord. Shift-click steps in the tab to select a section for copying; click a fret number to select it, Delete to remove it.';
+const NOTE_ARTICULATIONS = [
+  { id: 'normal', label: 'Normal', mark: '', title: 'Normal picked note' },
+  { id: 'palmMute', label: 'Palm mute', mark: 'PM', title: 'Palm mute — short, tight chug' },
+  { id: 'hammerOn', label: 'Hammer-on', mark: 'H', title: 'Hammer-on — legato up from the previous note on this string' },
+  { id: 'pullOff', label: 'Pull-off', mark: 'P', title: 'Pull-off — legato down from the previous note on this string' },
+  { id: 'slide', label: 'Slide', mark: '/', title: 'Slide — glide in from the previous note on this string' },
+];
+const NOTE_ARTICULATION_IDS = NOTE_ARTICULATIONS.map((a) => a.id);
+const NOTE_ARTICULATION_META = Object.fromEntries(NOTE_ARTICULATIONS.map((a) => [a.id, a]));
+/** Keep in sync with synth.js DEFAULT_VELOCITY (MIDI velocity 96/127). */
+const DEFAULT_NOTE_VELOCITY = 96 / 127;
+
+/** Validate one note and keep its optional dynamics / articulation fields. */
+function normalizeNote(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const string = Number(raw.string);
+  const fret = Number(raw.fret);
+  if (!Number.isInteger(string) || string < 1 || string > 6) return null;
+  if (!Number.isInteger(fret) || fret < 0 || fret > 24) return null;
+  const note = { string, fret };
+  const velRaw = Number(raw.velocity);
+  if (Number.isFinite(velRaw) && raw.velocity !== null && raw.velocity !== undefined) {
+    note.velocity = Math.round(clamp(velRaw, 0.05, 1) * 100) / 100;
+  }
+  if (NOTE_ARTICULATION_IDS.includes(raw.articulation) && raw.articulation !== 'normal') {
+    note.articulation = raw.articulation;
+  }
+  return note;
+}
+function noteVelocity(note) {
+  return note && note.velocity !== null && note.velocity !== undefined && Number.isFinite(Number(note.velocity))
+    ? clamp(Number(note.velocity), 0.05, 1)
+    : DEFAULT_NOTE_VELOCITY;
+}
+function noteArticulation(note) {
+  return note && NOTE_ARTICULATION_IDS.includes(note.articulation) && note.articulation !== 'normal' ? note.articulation : 'normal';
+}
+function notePreviewOptions(note, string, fret) {
+  return {
+    string, fret,
+    velocity: noteVelocity(note),
+    articulation: noteArticulation(note),
+  };
+}
 
 const clone = (obj) => JSON.parse(JSON.stringify(obj));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number(v)));
@@ -75,6 +119,7 @@ const els = {
   durationButtons: $('#duration-buttons'), autoAdvance: $('#auto-advance'), btnNewStep: $('#btn-new-step'), btnRest: $('#btn-rest'),
   btnInsertStep: $('#btn-insert-step'), btnDeleteStep: $('#btn-delete-step'), btnCopy: $('#btn-copy'), btnPaste: $('#btn-paste'),
   btnUndo: $('#btn-undo'), btnRedo: $('#btn-redo'), btnRemoveNote: $('#btn-remove-note'), tabWrap: $('#tab-wrap'), editorHint: $('#editor-hint'),
+  noteVelocity: $('#note-velocity'), noteVelocityValue: $('#note-velocity-value'), articulationButtons: $('#articulation-buttons'), noteFeelRow: $('#note-feel-controls'),
   theoryPanel: $('#theory-panel'), btnHideTheory: $('#btn-hide-theory'), theoryBody: $('#theory-body'), theoryRoot: $('#theory-root'), theoryScale: $('#theory-scale'),
   theoryChord: $('#theory-chord'), theoryHighlight: $('#theory-highlight'), theoryRestrict: $('#theory-restrict'), scaleNotes: $('#scale-notes'),
   chordNotes: $('#chord-notes'), theorySummary: $('#theory-summary'),
@@ -170,13 +215,10 @@ function normalizeRiff(input) {
     const seen = new Set();
     const notes = [];
     for (const n of Array.isArray(s.notes) ? s.notes.slice(0, 6) : []) {
-      if (!n || typeof n !== 'object') continue;
-      const string = Number(n.string);
-      const fret = Number(n.fret);
-      if (!Number.isInteger(string) || string < 1 || string > 6) continue;
-      if (!Number.isInteger(fret) || fret < 0 || fret > 24 || seen.has(string)) continue;
-      seen.add(string);
-      notes.push({ string, fret });
+      const note = normalizeNote(n);
+      if (!note || seen.has(note.string)) continue;
+      seen.add(note.string);
+      notes.push(note);
     }
     return { duration, notes };
   });
@@ -225,7 +267,12 @@ function loadPrefs() {
   };
   state.autoAdvance = p.autoAdvance !== false;
   const clip = loadLocalJson(CLIPBOARD_KEY, []);
-  state.clipboard = Array.isArray(clip) ? clip.filter((s) => s && ALLOWED_DURATIONS.includes(Number(s.duration)) && Array.isArray(s.notes)).map((s) => ({ duration: Number(s.duration), notes: s.notes.map((n) => ({ string: Number(n.string), fret: Number(n.fret) })) })) : [];
+  state.clipboard = Array.isArray(clip)
+    ? clip.filter((s) => s && ALLOWED_DURATIONS.includes(Number(s.duration)) && Array.isArray(s.notes)).map((s) => ({
+      duration: Number(s.duration),
+      notes: s.notes.map((n) => normalizeNote(n)).filter(Boolean),
+    }))
+    : [];
 }
 
 function savePrefs() {
@@ -505,7 +552,15 @@ function renderTab() {
       if (note) {
         const info = readoutInfo(str, note.fret);
         const selected = selNote && selNote.stepIndex === i && selNote.string === str;
-        content = `<button type="button" class="tab-note${selected ? ' is-selected' : ''}" data-step="${i}" data-string="${str}" data-fret="${note.fret}" aria-label="${esc(STRING_LABELS[str])} string fret ${note.fret}, ${esc(info.label)}${selected ? ', selected' : ''}" aria-pressed="${Boolean(selected)}" title="${esc(STRING_NAMES[str])} string · fret ${note.fret} · ${esc(info.label)}">${note.fret}</button>`;
+        const vel = noteVelocity(note);
+        const art = NOTE_ARTICULATION_META[noteArticulation(note)];
+        const noteClasses = ['tab-note'];
+        if (selected) noteClasses.push('is-selected');
+        if (vel < 0.52) noteClasses.push('vel-soft');
+        else if (vel > 0.86) noteClasses.push('vel-hard');
+        if (art.id !== 'normal') noteClasses.push(`art-${art.id}`);
+        const feelText = `${Math.round(vel * 100)}% pick${art.id !== 'normal' ? `, ${art.label.toLowerCase()}` : ''}`;
+        content = `<button type="button" class="${noteClasses.join(' ')}" data-step="${i}" data-string="${str}" data-fret="${note.fret}" data-velocity="${vel.toFixed(2)}" data-articulation="${art.id}" data-mark="${esc(art.mark)}" style="--vel:${vel.toFixed(2)}" aria-label="${esc(STRING_LABELS[str])} string fret ${note.fret}, ${esc(info.label)}, ${esc(feelText)}${selected ? ', selected' : ''}" aria-pressed="${Boolean(selected)}" title="${esc(STRING_NAMES[str])} string · fret ${note.fret} · ${esc(info.label)} · ${esc(feelText)}">${note.fret}</button>`;
       }
       parts.push(`<div class="${cls.join(' ')}" data-step="${i}" data-string="${str}" style="width:${w}px">${content}</div>`);
     });
@@ -558,14 +613,32 @@ function renderToolbar() {
   els.btnDeleteStep.disabled = steps.length === 0 || (!range && state.cursor >= steps.length);
   els.btnRemoveNote.disabled = !state.selectedNote;
   els.btnRest.disabled = state.cursor < steps.length && steps[state.cursor].notes.length === 0 && steps.length > 0 ? false : false;
+  const selectedNote = state.selectedNote
+    ? steps[state.selectedNote.stepIndex]?.notes.find((x) => x.string === state.selectedNote.string)
+    : null;
+  const feelDisabled = !selectedNote;
+  if (els.noteVelocity) {
+    els.noteVelocity.disabled = feelDisabled;
+    const pct = Math.round(noteVelocity(selectedNote) * 100);
+    if (document.activeElement !== els.noteVelocity) els.noteVelocity.value = String(pct);
+    if (els.noteVelocityValue) els.noteVelocityValue.textContent = feelDisabled ? '—' : `${pct}%`;
+  }
+  if (els.articulationButtons) {
+    const activeArt = selectedNote ? noteArticulation(selectedNote) : null;
+    $$('#articulation-buttons [data-articulation]').forEach((b) => {
+      b.disabled = feelDisabled;
+      b.setAttribute('aria-pressed', String(Boolean(activeArt) && activeArt === b.dataset.articulation));
+    });
+  }
   let hint = DEFAULT_HINT;
   if (range) {
     hint = `Section selected: steps ${range.start + 1}–${range.end + 1} (${range.end - range.start + 1} step${range.end > range.start ? 's' : ''}). Use Copy, Paste or Delete step — or click a step to clear the selection.`;
   } else if (state.selectedNote) {
-    const n = steps[state.selectedNote.stepIndex]?.notes.find((x) => x.string === state.selectedNote.string);
+    const n = selectedNote;
     if (n) {
       const info = readoutInfo(n.string, n.fret);
-      hint = `Selected note: ${STRING_NAMES[n.string]} string, fret ${n.fret} → ${info.label}. Press Delete or “Remove note” to erase it, or click another fret on the same string to change it.`;
+      const art = NOTE_ARTICULATION_META[noteArticulation(n)];
+      hint = `Selected note: ${STRING_NAMES[n.string]} string, fret ${n.fret} → ${info.label} · ${Math.round(noteVelocity(n) * 100)}% pick · ${art.label}. Adjust its feel in the toolbar, press Delete or “Remove note” to erase it, or click another fret on the same string to change it.`;
     }
   } else if (state.cursor === steps.length) {
     hint = `Cursor is at the end (step ${steps.length + 1}, the next new step). Click a fret to write a new ${DURATION_FULL[state.riff.defaultDuration] || ''} step${state.autoAdvance ? '' : ' and keep it selected for chords'}.`;
@@ -715,7 +788,10 @@ function addFretToStep(string, fret, keepInStep = false) {
     return false;
   }
   state.theoryReadout = info;
-  engine.previewNote(midi, 0.5);
+  const existingNote = state.cursor < state.riff.steps.length
+    ? state.riff.steps[state.cursor].notes.find((n) => n.string === string)
+    : null;
+  engine.previewNote(midi, 0.5, notePreviewOptions(existingNote, string, fret));
   ensureStoppedForEdit();
   pushUndo();
   const steps = state.riff.steps;
@@ -750,6 +826,35 @@ function addFretToStep(string, fret, keepInStep = false) {
     state.selectedNote = null;
   }
   commitEdit(`Added ${info.label} at step ${newIdx + 1}.`);
+  return true;
+}
+
+/** Update velocity and/or articulation of the currently selected note. */
+function applyNoteFeel(patch = {}) {
+  if (!state.selectedNote) return false;
+  const step = state.riff.steps[state.selectedNote.stepIndex];
+  const note = step?.notes.find((x) => x.string === state.selectedNote.string);
+  if (!note) return false;
+  const nextVelocity = patch.velocity !== undefined ? Math.round(clamp(Number(patch.velocity), 0.05, 1) * 100) / 100 : null;
+  const nextArticulation = patch.articulation !== undefined && NOTE_ARTICULATION_IDS.includes(patch.articulation)
+    ? patch.articulation
+    : null;
+  const velChanged = nextVelocity !== null && Math.abs(noteVelocity(note) - nextVelocity) > 1e-6;
+  const artChanged = nextArticulation !== null && noteArticulation(note) !== nextArticulation;
+  if (!velChanged && !artChanged) return false;
+  ensureStoppedForEdit();
+  pushUndo();
+  if (velChanged) note.velocity = nextVelocity;
+  if (artChanged) {
+    if (nextArticulation === 'normal') delete note.articulation;
+    else note.articulation = nextArticulation;
+  }
+  const parts = [];
+  if (velChanged) parts.push(`${Math.round(nextVelocity * 100)}% pick`);
+  if (artChanged) parts.push(NOTE_ARTICULATION_META[nextArticulation].label.toLowerCase());
+  commitEdit(`Note feel updated · ${parts.join(' · ')}.`);
+  const midi = fretToMidi(note.string, note.fret);
+  engine.previewNote(midi, 0.5, notePreviewOptions(note, note.string, note.fret));
   return true;
 }
 
@@ -908,7 +1013,7 @@ function pasteSection() {
   if (range) at = range.end + 1;
   else if (state.cursor < steps.length) at = state.cursor + 1;
   else at = steps.length;
-  const pasted = clone(state.clipboard).map((s) => ({ duration: s.duration, notes: s.notes.map((n) => ({ string: n.string, fret: n.fret })) }));
+  const pasted = clone(state.clipboard).map((s) => ({ duration: s.duration, notes: s.notes.map((n) => normalizeNote(n)).filter(Boolean) }));
   steps.splice(at, 0, ...pasted);
   state.cursor = at;
   state.range = { anchor: at, focus: at + pasted.length - 1 };
@@ -1048,17 +1153,19 @@ function applyKnobValue(key, value) {
 }
 
 async function previewCurrentNote() {
-  let midi = null;
+  let note = null;
+  let string = 6;
+  let fret = 0;
   if (state.selectedNote) {
     const n = state.riff.steps[state.selectedNote.stepIndex]?.notes.find((x) => x.string === state.selectedNote.string);
-    if (n) midi = fretToMidi(n.string, n.fret);
+    if (n) { note = n; string = n.string; fret = n.fret; }
   }
-  if (midi === null && state.cursor < state.riff.steps.length) {
+  if (!note && state.cursor < state.riff.steps.length) {
     const n = state.riff.steps[state.cursor].notes[0];
-    if (n) midi = fretToMidi(n.string, n.fret);
+    if (n) { note = n; string = n.string; fret = n.fret; }
   }
-  if (midi === null) midi = fretToMidi(6, 0);
-  await engine.previewNote(midi, 0.75);
+  const midi = fretToMidi(string, fret);
+  await engine.previewNote(midi, 0.75, notePreviewOptions(note, string, fret));
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,7 +1558,8 @@ function bindEvents() {
       // (so the browser never fires a native dblclick on the same element).
       if (e.detail >= 2) { removeSelectedNote(); return; }
       updateReadoutForSelection();
-      engine.previewNote(fretToMidi(string, fret), 0.45);
+      const note = state.riff.steps[idx]?.notes.find((n) => n.string === string);
+      engine.previewNote(fretToMidi(string, fret), 0.45, notePreviewOptions(note, string, fret));
       renderTab(); renderFretboard(); renderToolbar(); renderTheoryPanel();
       scheduleWorkingSave();
       return;
@@ -1464,6 +1572,21 @@ function bindEvents() {
     if (btn) setDuration(Number(btn.dataset.duration));
   });
   els.autoAdvance.addEventListener('change', () => { state.autoAdvance = els.autoAdvance.checked; savePrefs(); renderToolbar(); });
+  if (els.noteVelocity) {
+    els.noteVelocity.addEventListener('input', () => {
+      if (els.noteVelocityValue) els.noteVelocityValue.textContent = `${els.noteVelocity.value}%`;
+    });
+    els.noteVelocity.addEventListener('change', () => {
+      applyNoteFeel({ velocity: Number(els.noteVelocity.value) / 100 });
+    });
+  }
+  if (els.articulationButtons) {
+    els.articulationButtons.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-articulation]');
+      if (!btn || btn.disabled) return;
+      applyNoteFeel({ articulation: btn.dataset.articulation });
+    });
+  }
   els.btnNewStep.addEventListener('click', newStep);
   els.btnRest.addEventListener('click', addRest);
   els.btnInsertStep.addEventListener('click', insertStep);
@@ -1572,7 +1695,7 @@ function init() {
     exportMidi: () => exportMidi(state.riff),
     exportMidiFile, exportWavFile, renderRiffOffline, encodeWav,
     buildTimeline, buildPlayConfig, handlePlayPause, addFretToStep, setDuration, addRest, insertStep, deleteStep,
-    copySection, pasteSection, undo, redo, newStep, loadPrefs,
+    copySection, pasteSection, undo, redo, newStep, loadPrefs, applyNoteFeel,
     version: '1.0.0',
   };
 }

@@ -15,7 +15,10 @@ import {
   buildTimeline, getBarLayout, beatLabel,
 } from '../public/js/timeline.js';
 import { EXAMPLE_RIFFS, getExampleRiffs } from '../public/js/library.js';
-import { PRESET_CONFIG, presetDefaults, ampSettings, generatePluck, clearPluckCache } from '../public/js/synth.js';
+import {
+  PRESET_CONFIG, presetDefaults, ampSettings, generatePluck, clearPluckCache,
+  DEFAULT_VELOCITY, ARTICULATIONS, normalizeArticulation, buildPerformancePlan,
+} from '../public/js/synth.js';
 import { exportMidi, midiProgramForPreset, TICKS_PER_QUARTER } from '../public/js/midi.js';
 import { encodeWav, decodeWav } from '../public/js/wav.js';
 import { RiffStoreClient, generateId, stripLocal, LOCAL_RIFFS_KEY, WORKING_RIFF_KEY } from '../public/js/storage.js';
@@ -25,47 +28,55 @@ import { createRiffServer, sanitizeRiff, RiffStore } from '../server.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Estimate fundamental frequency of a periodic signal using normalised autocorrelation. */
-function detectPitch(samples, sampleRate, { fMin = 50, fMax = 2000, start = 0, length = 8192 } = {}) {
+/** Estimate fundamental frequency via FFT autocorrelation with parabolic peak refinement. */
+function detectPitch(samples, sampleRate, { fMin = 50, fMax = 2000, start = 0, length = 16384 } = {}) {
   const begin = start + Math.floor(sampleRate * 0.03); // skip pick transient
-  const len = Math.min(length, samples.length - begin);
-  const lagMin = Math.floor(sampleRate / fMax);
-  const lagMax = Math.min(Math.floor(sampleRate / fMin), Math.floor(len / 2) - 1);
-  let bestLag = -1;
-  let bestScore = -Infinity;
-  for (let lag = lagMin; lag <= lagMax; lag++) {
-    let sum = 0; let e1 = 0; let e2 = 0;
-    const n = Math.min(len - lag, 8000);
-    for (let i = 0; i < n; i++) {
-      const a = samples[begin + i];
-      const b = samples[begin + i + lag];
-      sum += a * b; e1 += a * a; e2 += b * b;
-    }
-    const score = sum / Math.sqrt((e1 * e2) || 1);
-    // Prefer the first strong peak (shortest lag) to avoid octave-down errors.
-    if (score > bestScore) { bestScore = score; bestLag = lag; }
-    if (score > 0.93 && lag > lagMin * 1.5 && bestLag > 0) {
-      // If the half-lag candidate is nearly as good, it is the true fundamental.
-      const half = Math.round(bestLag / 2);
-      if (half >= lagMin) {
-        let s2 = 0; let a1 = 0; let a2 = 0;
-        for (let i = 0; i < n; i++) { const a = samples[begin + i]; const b = samples[begin + i + half]; s2 += a * b; a1 += a * a; a2 += b * b; }
-        if (s2 / Math.sqrt((a1 * a2) || 1) > 0.9) bestLag = half;
-      }
-      break;
-    }
+  const N = 16384;
+  const re = new Float64Array(N); const im = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const s = begin + i < samples.length ? samples[begin + i] : 0;
+    re[i] = s * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1)));
   }
-  if (bestLag <= 0) return 0;
-  // Parabolic refinement around the best lag.
-  const at = (lag) => {
-    let sum = 0; let e1 = 0; let e2 = 0;
-    const n = Math.min(len - lag, 8000);
-    for (let i = 0; i < n; i++) { const a = samples[begin + i]; const b = samples[begin + i + lag]; sum += a * b; e1 += a * a; e2 += b * b; }
-    return sum / Math.sqrt((e1 * e2) || 1);
+  const fft = (inverse) => {
+    for (let i = 1, j = 0; i < N; i++) {
+      let bit = N >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { const tr = re[i]; re[i] = re[j]; re[j] = tr; const ti = im[i]; im[i] = im[j]; im[j] = ti; }
+    }
+    for (let len = 2; len <= N; len <<= 1) {
+      const ang = ((inverse ? 2 : -2) * Math.PI) / len;
+      const wr = Math.cos(ang); const wi = Math.sin(ang);
+      for (let i = 0; i < N; i += len) {
+        let cwr = 1; let cwi = 0;
+        for (let j = 0; j < len / 2; j++) {
+          const ur = re[i + j]; const ui = im[i + j];
+          const vr = re[i + j + len / 2] * cwr - im[i + j + len / 2] * cwi;
+          const vi = re[i + j + len / 2] * cwi + im[i + j + len / 2] * cwr;
+          re[i + j] = ur + vr; im[i + j] = ui + vi;
+          re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+          const nwr = cwr * wr - cwi * wi; cwi = cwr * wi + cwi * wr; cwr = nwr;
+        }
+      }
+    }
   };
+  fft(false);
+  for (let k = 0; k < N; k++) { re[k] = re[k] * re[k] + im[k] * im[k]; im[k] = 0; }
+  fft(true);
+  const lagMin = Math.max(2, Math.floor(sampleRate / fMax));
+  const lagMax = Math.min(Math.floor(sampleRate / fMin), Math.floor(N / 2) - 2);
+  let maxVal = -Infinity;
+  for (let lag = lagMin; lag <= lagMax; lag++) if (re[lag] > maxVal) maxVal = re[lag];
+  // First local peak that is nearly as strong as the global maximum: avoids
+  // octave-down errors when the integer lag near 2*T aligns slightly better.
+  let bestLag = -1;
+  for (let lag = lagMin + 1; lag < lagMax; lag++) {
+    if (re[lag] >= re[lag - 1] && re[lag] >= re[lag + 1] && re[lag] >= maxVal * 0.85) { bestLag = lag; break; }
+  }
+  if (bestLag < 0) bestLag = lagMin;
   let refined = bestLag;
   if (bestLag > lagMin && bestLag < lagMax) {
-    const y0 = at(bestLag - 1); const y1 = at(bestLag); const y2 = at(bestLag + 1);
+    const y0 = re[bestLag - 1]; const y1 = re[bestLag]; const y2 = re[bestLag + 1];
     const denom = y0 - 2 * y1 + y2;
     if (Math.abs(denom) > 1e-12) refined = bestLag + 0.5 * (y0 - y2) / denom;
   }
@@ -437,6 +448,169 @@ test('synth: presets produce distinct pluck waveforms and amp settings', () => {
   assert.ok(ampSettings('clean', { delay: 1 }).delayWet > ampSettings('clean', { delay: 0 }).delayWet);
 });
 
+test('synth: velocity shapes pick brightness and repeated notes vary', () => {
+  clearPluckCache();
+  const sr = 44100;
+  const hfRatio = (x, a, b) => {
+    let hi = 0; let all = 0;
+    for (let i = Math.max(1, a); i < Math.min(b, x.length); i++) {
+      const d = x[i] - x[i - 1];
+      hi += d * d; all += x[i] * x[i];
+    }
+    return hi / (all || 1);
+  };
+  const diffRms = (a, b, n = 16000) => {
+    let s = 0; const len = Math.min(n, a.length, b.length);
+    for (let i = 0; i < len; i++) { const d = a[i] - b[i]; s += d * d; }
+    return Math.sqrt(s / len);
+  };
+  // Hard picking is brighter and produces a different waveform than soft picking.
+  for (const preset of ['clean', 'overdrive', 'distortion', 'bass']) {
+    const soft = generatePluck(sr, 52, { preset, string: 6, fret: 12, velocity: 0.2, variation: 0 });
+    const hard = generatePluck(sr, 52, { preset, string: 6, fret: 12, velocity: 0.95, variation: 0 });
+    const a = Math.floor(0.02 * sr); const b = Math.floor(0.2 * sr);
+    const softHf = hfRatio(soft.samples, a, b);
+    const hardHf = hfRatio(hard.samples, a, b);
+    assert.ok(hardHf > softHf * 1.1, `${preset}: hard picking brighter (${softHf.toFixed(4)} -> ${hardHf.toFixed(4)})`);
+    assert.ok(diffRms(soft.samples, hard.samples) > 0.01, `${preset}: soft and hard waveforms differ`);
+  }
+  // Repeated identical notes vary, but the variation pattern is deterministic (4 cycles).
+  for (const preset of ['clean', 'overdrive']) {
+    const v0 = generatePluck(sr, 64, { preset, variation: 0 });
+    const v1 = generatePluck(sr, 64, { preset, variation: 1 });
+    const v2 = generatePluck(sr, 64, { preset, variation: 2 });
+    const v4 = generatePluck(sr, 64, { preset, variation: 4 });
+    assert.ok(diffRms(v0.samples, v1.samples) > 0.005, `${preset}: variation 0 vs 1 differs`);
+    assert.ok(diffRms(v0.samples, v2.samples) > 0.005, `${preset}: variation 0 vs 2 differs`);
+    assert.equal(v4, v0, `${preset}: variation wraps mod 4 deterministically`);
+  }
+  // Same pitch on different strings has a different string character.
+  const wound = generatePluck(sr, 45, { preset: 'clean', string: 6, fret: 5 });
+  const plain = generatePluck(sr, 45, { preset: 'clean', string: 5, fret: 0 });
+  assert.ok(diffRms(wound.samples, plain.samples) > 0.005, 'different strings at the same pitch differ');
+  // Legacy default velocity is exported for callers that need it.
+  assert.ok(DEFAULT_VELOCITY > 0.7 && DEFAULT_VELOCITY < 0.8);
+});
+
+test('synth: articulations shape attack, decay and sustain', () => {
+  clearPluckCache();
+  const sr = 44100;
+  const hfRatio = (x, a, b) => {
+    let hi = 0; let all = 0;
+    for (let i = Math.max(1, a); i < Math.min(b, x.length); i++) {
+      const d = x[i] - x[i - 1];
+      hi += d * d; all += x[i] * x[i];
+    }
+    return hi / (all || 1);
+  };
+  assert.deepEqual(ARTICULATIONS, ['normal', 'palmMute', 'hammerOn', 'pullOff', 'slide']);
+  assert.equal(normalizeArticulation('bogus'), 'normal');
+  assert.equal(normalizeArticulation('palmMute'), 'palmMute');
+  for (const preset of ['clean', 'overdrive', 'distortion', 'bass']) {
+    const normal = generatePluck(sr, 52, { preset });
+    const palm = generatePluck(sr, 52, { preset, articulation: 'palmMute' });
+    const hammer = generatePluck(sr, 52, { preset, articulation: 'hammerOn' });
+    const pull = generatePluck(sr, 52, { preset, articulation: 'pullOff' });
+    const slide = generatePluck(sr, 52, { preset, articulation: 'slide' });
+    // Palm mute is short and tightly damped.
+    assert.ok(palm.t60 < normal.t60 * 0.5, `${preset}: palm mute T60 ${palm.t60.toFixed(2)} vs ${normal.t60.toFixed(2)}`);
+    assert.ok(palm.durationSec < normal.durationSec * 0.45, `${preset}: palm mute buffer shorter (${palm.durationSec.toFixed(2)} vs ${normal.durationSec.toFixed(2)})`);
+    // Hammer-ons / pull-offs are softer and darker than picked notes.
+    const a = Math.floor(0.01 * sr); const b = Math.floor(0.2 * sr);
+    const nHf = hfRatio(normal.samples, a, b);
+    assert.ok(hfRatio(hammer.samples, a, b) < nHf * 0.9, `${preset}: hammer-on softer attack`);
+    assert.ok(hfRatio(pull.samples, a, b) < nHf * 0.9, `${preset}: pull-off softer attack`);
+    // Slide differs from a plain picked note even without a previous note.
+    let diff = 0; const len = Math.min(normal.samples.length, slide.samples.length, 16000);
+    for (let i = 0; i < len; i++) { const d = normal.samples[i] - slide.samples[i]; diff += d * d; }
+    assert.ok(Math.sqrt(diff / len) > 0.002, `${preset}: slide differs from normal`);
+    // Legato articulations still play in tune.
+    for (const [label, g] of [['hammerOn', hammer], ['pullOff', pull], ['slide', slide]]) {
+      const sounding = detectPitch(g.samples, sr, { fMin: 50, fMax: 3000 }) * g.playbackRate;
+      const cents = 1200 * Math.log2(sounding / midiToFreq(52));
+      assert.ok(Math.abs(cents) < 15, `${preset} ${label}: pitch off by ${cents.toFixed(1)} cents`);
+    }
+  }
+});
+
+test('performance plan resolves articulations, legato, velvet and variation', () => {
+  const steps = [
+    { duration: 1, notes: [{ string: 2, fret: 3, velocity: 0.4 }] },
+    { duration: 1, notes: [{ string: 2, fret: 5, articulation: 'hammerOn' }] },
+    { duration: 1, notes: [{ string: 2, fret: 3, articulation: 'pullOff' }] },
+    { duration: 1, notes: [{ string: 2, fret: 7, articulation: 'slide' }] },
+    { duration: 1, notes: [] },
+    { duration: 1, notes: [{ string: 2, fret: 7, articulation: 'palmMute', velocity: 0.3 }] },
+    { duration: 1, notes: [{ string: 2, fret: 7, articulation: 'palmMute' }] },
+    { duration: 1, notes: [{ string: 2, fret: 7, articulation: 'palmMute' }] },
+    { duration: 1, notes: [{ string: 2, fret: 12, articulation: 'hammerOn' }] },
+    { duration: 1, notes: [{ string: 2, fret: 10, articulation: 'pullOff' }] },
+    { duration: 1, notes: [{ string: 2, fret: 5, articulation: 'hammerOn' }] }, // descending: cannot hammer on
+    { duration: 1, notes: [{ string: 3, fret: 5, articulation: 'hammerOn' }] }, // no previous note on this string
+    { duration: 1, notes: [{ string: 2, fret: 7, articulation: 'slide' }] }, // gap: slide in from nearby fret
+  ];
+  // Timeline forwards optional note fields and omits normal articulation.
+  const tl = buildTimeline(steps, { tempo: 120 });
+  assert.equal(tl.events[0].notes[0].velocity, 0.4);
+  assert.equal(tl.events[0].notes[0].articulation, undefined);
+  assert.equal(tl.events[1].notes[0].articulation, 'hammerOn');
+  const plan = buildPerformancePlan(tl);
+  const n = (i, k = 0) => plan[i].notes[k];
+  // Defaults and clamping.
+  assert.ok(Math.abs(n(0).velocity - 0.4) < 1e-9);
+  assert.ok(Math.abs(n(1).velocity - DEFAULT_VELOCITY) < 1e-9);
+  assert.equal(n(5).velocity, 0.3);
+  // Hammer-on up from the adjacent note on the same string.
+  assert.equal(n(1).articulation, 'hammerOn');
+  assert.equal(n(1).fromMidi, 62);
+  assert.equal(n(1).legato, true);
+  assert.equal(n(0).legatoOut, true);
+  // Pull-off down.
+  assert.equal(n(2).articulation, 'pullOff');
+  assert.equal(n(2).fromMidi, 64);
+  assert.equal(n(2).legato, true);
+  assert.equal(n(1).legatoOut, true);
+  // Slide from the adjacent note.
+  assert.equal(n(3).articulation, 'slide');
+  assert.equal(n(3).fromMidi, 62);
+  assert.equal(n(3).legato, true);
+  assert.equal(n(2).legatoOut, true);
+  // Invalid legato requests fall back to normal picked notes.
+  assert.equal(n(10).requestedArticulation, 'hammerOn');
+  assert.equal(n(10).articulation, 'normal');
+  assert.equal(n(10).fromMidi, null);
+  assert.equal(n(10).legato, false);
+  assert.equal(n(11).articulation, 'normal');
+  assert.equal(n(11).fromMidi, null);
+  // Hammer-on across the rest is broken by the gap as well.
+  // (step 8's string-2 previous note is step 7, adjacent -> valid)
+  assert.equal(n(8).articulation, 'hammerOn');
+  assert.equal(n(8).fromMidi, 66);
+  assert.equal(n(8).legato, true);
+  assert.equal(n(9).articulation, 'pullOff');
+  assert.equal(n(9).fromMidi, 71);
+  assert.equal(n(9).legato, true);
+  assert.equal(n(8).legatoOut, true);
+  // Slide without an adjacent note glides in from a nearby fret.
+  assert.equal(n(12).articulation, 'slide');
+  assert.equal(n(12).legato, false);
+  assert.ok(Number.isInteger(n(12).fromMidi) && n(12).fromMidi !== n(12).midi);
+  // Repeated identical palm mutes cycle through variations deterministically.
+  assert.deepEqual([n(5).variation, n(6).variation, n(7).variation], [0, 1, 2]);
+  // Rests have no notes.
+  assert.equal(plan[4].isRest, true);
+  assert.equal(plan[4].notes.length, 0);
+  // Variation cycles mod 4 for identical repeated notes.
+  const plan2 = buildPerformancePlan(buildTimeline([
+    { duration: 0.5, notes: [{ string: 4, fret: 2 }] },
+    { duration: 0.5, notes: [{ string: 4, fret: 2 }] },
+    { duration: 0.5, notes: [{ string: 4, fret: 2 }] },
+    { duration: 0.5, notes: [{ string: 4, fret: 2 }] },
+    { duration: 0.5, notes: [{ string: 4, fret: 2 }] },
+  ], { tempo: 120 }));
+  assert.deepEqual(plan2.map((p) => p.notes[0].variation), [0, 1, 2, 3, 0]);
+});
+
 // ---------------------------------------------------------------------------
 // WAV encoder
 // ---------------------------------------------------------------------------
@@ -563,6 +737,66 @@ test('midi: time signatures, swing timing and velocity are reflected', () => {
     assert.equal(parsed.programs[0].program, midiProgramForPreset(ex.sound.preset), ex.name);
     for (const n of parsed.notes) assert.ok(n.end > n.start, `${ex.name}: positive note length`);
   }
+});
+
+test('midi: per-note velocity and palm-mute note length are exported', () => {
+  const steps = [
+    { duration: 1, notes: [{ string: 6, fret: 0, velocity: 0.5 }] },
+    { duration: 1, notes: [{ string: 6, fret: 3, articulation: 'palmMute' }] },
+    { duration: 1, notes: [{ string: 5, fret: 2, velocity: 0 }] },
+    { duration: 1, notes: [{ string: 4, fret: 2, articulation: 'hammerOn', velocity: 1.5 }] },
+  ];
+  const parsed = parseMidi(exportMidi({ ...sampleRiff(), steps }).bytes);
+  const notes = parsed.notes.slice().sort((a, b) => a.start - b.start);
+  assert.equal(notes.length, 4);
+  // 0.5 * 127 = 63.5 -> rounds to 64.
+  assert.equal(notes[0].velocity, 64);
+  assert.equal(notes[0].start, 0);
+  assert.equal(notes[0].end, 480);
+  // Palm mute: default velocity 96, note-off shortened to 55% of the step.
+  assert.equal(notes[1].velocity, 96);
+  assert.equal(notes[1].start, 480);
+  assert.equal(notes[1].end, 480 + Math.round(480 * 0.55));
+  // Velocity is clamped into 1..126/127: 0 -> 1, >1 -> 127.
+  assert.equal(notes[2].velocity, 1);
+  assert.equal(notes[2].start, 960);
+  assert.equal(notes[2].end, 1440);
+  // Other articulations keep the full written duration.
+  assert.equal(notes[3].velocity, 127);
+  assert.equal(notes[3].start, 1440);
+  assert.equal(notes[3].end, 1920);
+});
+
+test('server: sanitizeRiff validates note velocity and articulation fields', () => {
+  const out = sanitizeRiff({
+    name: 'Feel', steps: [{
+      duration: 1,
+      notes: [
+        { string: 6, fret: 0, velocity: 0.42, articulation: 'palmMute' },
+        { string: 5, fret: 2, velocity: 5, articulation: 'nonsense' },
+        { string: 4, fret: 2, velocity: -1, articulation: 'normal' },
+        { string: 3, fret: 2, velocity: 'loud', articulation: 'slide' },
+        { string: 2, fret: 2, articulation: 'hammerOn' },
+        { string: 1, fret: 0, velocity: null },
+      ],
+    }],
+  });
+  assert.ok(out);
+  const notes = out.steps[0].notes;
+  assert.equal(notes.length, 6);
+  // Notes are sorted by string number ascending (high e -> low E).
+  assert.deepEqual(notes[0], { string: 1, fret: 0 });
+  assert.deepEqual(notes[1], { string: 2, fret: 2, articulation: 'hammerOn' });
+  assert.deepEqual(notes[2], { string: 3, fret: 2, articulation: 'slide' });
+  assert.deepEqual(notes[3], { string: 4, fret: 2, velocity: 0.05 });
+  assert.deepEqual(notes[4], { string: 5, fret: 2, velocity: 1 });
+  assert.deepEqual(notes[5], { string: 6, fret: 0, velocity: 0.42, articulation: 'palmMute' });
+  // Legacy notes without dynamics round-trip untouched.
+  const legacy = sanitizeRiff({ name: 'Legacy', steps: [{ duration: 1, notes: [{ string: 6, fret: 0 }] }] });
+  assert.deepEqual(legacy.steps[0].notes, [{ string: 6, fret: 0 }]);
+  // Velocity is rounded to 2 decimals, articulation 'normal' is omitted.
+  const rounded = sanitizeRiff({ name: 'R', steps: [{ duration: 1, notes: [{ string: 6, fret: 0, velocity: 0.376, articulation: 'normal' }] }] });
+  assert.deepEqual(rounded.steps[0].notes, [{ string: 6, fret: 0, velocity: 0.38 }]);
 });
 
 // ---------------------------------------------------------------------------

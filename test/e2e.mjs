@@ -552,6 +552,190 @@ await step('editor supports durations, chords, rests, section copy/paste, delete
 });
 
 // ===========================================================================
+// 4b. Note feel controls: velocity, articulations, persistence and audio
+// ===========================================================================
+await step('note feel controls set velocity and articulations, persist and shape the audio', async () => {
+  await page.evaluate(() => {
+    window.__GRS__.applyLoadedDoc({
+      name: 'Feel Probe', tempo: 100, timeSignature: '4/4', swing: 0,
+      steps: [
+        { duration: 1, notes: [{ string: 2, fret: 3 }] },
+        { duration: 1, notes: [{ string: 2, fret: 5 }] },
+        { duration: 1, notes: [{ string: 2, fret: 3 }] },
+        { duration: 1, notes: [{ string: 2, fret: 7 }] },
+      ],
+      sound: { preset: 'overdrive', gain: 0.78, distortion: 0.55, tone: 0.6, reverb: 0, delay: 0, sustain: 0.6 },
+    }, { dirty: true, cursor: null });
+  });
+  const feelOf = () => page.evaluate(() => {
+    const G = window.__GRS__;
+    const sel = G.state.selectedNote;
+    const noteEl = sel ? document.querySelector(`.tab-note[data-step="${sel.stepIndex}"][data-string="${sel.string}"]`) : null;
+    const velInput = document.querySelector('#note-velocity');
+    return {
+      disabled: velInput.disabled,
+      slider: velInput.value,
+      output: document.querySelector('#note-velocity-value').textContent,
+      artDisabled: Array.from(document.querySelectorAll('#articulation-buttons [data-articulation]')).every((b) => b.disabled),
+      pressed: document.querySelector('#articulation-buttons [aria-pressed="true"]')?.dataset.articulation || null,
+      notes: G.riff.steps.map((s) => s.notes.map((n) => ({ ...n }))),
+      selected: sel,
+      mark: noteEl ? noteEl.dataset.mark : null,
+      markText: noteEl ? noteEl.textContent : null,
+      art: noteEl ? noteEl.dataset.articulation : null,
+      velocityAttr: noteEl ? noteEl.dataset.velocity : null,
+      classes: noteEl ? noteEl.className : '',
+      pseudo: noteEl ? getComputedStyle(noteEl, '::after').content : '',
+      hint: document.querySelector('#editor-hint').textContent,
+      toast: document.querySelector('#toast-container .toast:last-child')?.textContent || '',
+      undo: G.state.undoStack.length, redo: G.state.redoStack.length, dirty: G.state.dirty,
+    };
+  });
+
+  // Nothing selected -> feel controls are disabled.
+  let f = await feelOf();
+  check(f.disabled && f.artDisabled && f.output === '—', `feel controls disabled without selection (${JSON.stringify({ disabled: f.disabled, artDisabled: f.artDisabled, output: f.output })})`);
+
+  // Select the first note -> controls activate at default 76% / Normal.
+  await page.click('.tab-note[data-step="0"][data-string="2"]');
+  f = await feelOf();
+  check(!f.disabled && !f.artDisabled, 'feel controls enabled when a note is selected');
+  check(f.slider === '76' && f.output === '76%' && f.pressed === 'normal', `feel defaults ${JSON.stringify({ slider: f.slider, output: f.output, pressed: f.pressed })}`);
+  check(f.selected && f.selected.stepIndex === 0 && f.selected.string === 2, 'note selected from tab');
+  check(/Selected note: B string, fret 3/.test(f.hint) && /76% pick/.test(f.hint), `selection hint: ${f.hint}`);
+
+  // Vel slider: input previews label, change commits to the riff.
+  await page.evaluate(() => {
+    const el = document.querySelector('#note-velocity');
+    el.value = '35';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  f = await feelOf();
+  check(f.output === '35%', `slider input previews label (${f.output})`);
+  check(f.notes[0][0].velocity === undefined, 'input event has not committed velocity yet');
+  await page.evaluate(() => {
+    const el = document.querySelector('#note-velocity');
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  f = await feelOf();
+  check(f.notes[0][0].velocity === 0.35, `velocity committed (${f.notes[0][0].velocity})`);
+  check(f.velocityAttr === '0.35' && f.classes.includes('vel-soft') && f.output === '35%', `soft note marker/class (${f.velocityAttr}, ${f.classes})`);
+  check(/35% pick/.test(f.toast), `toast confirms velocity: ${f.toast}`);
+  check(f.undo >= 1 && f.dirty, 'velocity edit marks dirty and is undoable');
+
+  // Undo / redo around the velocity edit.
+  await page.click('#btn-undo');
+  f = await feelOf();
+  check(f.notes[0][0].velocity === undefined && f.selected?.stepIndex === 0, 'undo reverts velocity and keeps selection');
+  await page.click('#btn-redo');
+  f = await feelOf();
+  check(f.notes[0][0].velocity === 0.35, 'redo restores velocity');
+
+  // Hard velocity gets the hard class.
+  await page.evaluate(() => {
+    const el = document.querySelector('#note-velocity');
+    el.value = '95';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  f = await feelOf();
+  check(f.notes[0][0].velocity === 0.95 && f.classes.includes('vel-hard') && f.output === '95%', 'hard velocity class');
+
+  // Palm mute the selected note: marker + aria-pressed while the fret text stays clean.
+  await page.click('#articulation-buttons [data-articulation="palmMute"]');
+  f = await feelOf();
+  check(f.notes[0][0].articulation === 'palmMute' && f.art === 'palmMute' && f.pressed === 'palmMute', 'palm mute stored on note');
+  check(f.mark === 'PM' && f.pseudo.includes('PM') && f.markText === '3', `palm mute marker rendered (${f.mark}, ${f.pseudo}, text ${f.markText})`);
+  check(/palm mute/i.test(f.hint), 'hint describes articulation');
+
+  // Normal clears the articulation; hammer-on, pull-off and slide set their own.
+  await page.click('#articulation-buttons [data-articulation="normal"]');
+  f = await feelOf();
+  check(f.notes[0][0].articulation === undefined && f.pressed === 'normal' && f.mark === '', 'normal clears articulation');
+  const artPlan = [['hammerOn', '1', 'H'], ['pullOff', '2', 'P'], ['slide', '3', '/']];
+  for (const [art, stepIdx, mark] of artPlan) {
+    await page.click(`.tab-note[data-step="${stepIdx}"][data-string="2"]`);
+    await page.click(`#articulation-buttons [data-articulation="${art}"]`);
+    f = await feelOf();
+    check(f.notes[Number(stepIdx)][0].articulation === art && f.pressed === art, `${art} stored`);
+    check(f.mark === mark && f.pseudo.includes(mark) && f.markText === f.notes[Number(stepIdx)][0].fret.toString(), `${art} marker (${f.mark}, ${f.pseudo})`);
+  }
+  // Re-apply palm mute on the first note for the persistence + audio checks.
+  await page.click('.tab-note[data-step="0"][data-string="2"]');
+  await page.click('#articulation-buttons [data-articulation="palmMute"]');
+  const aria = await page.getAttribute('.tab-note[data-step="0"][data-string="2"]', 'aria-label');
+  check(/95% pick/.test(aria) && /palm mute/i.test(aria), `aria label includes feel: ${aria}`);
+
+  // Save to the server, reload, and verify metadata round-trips into the editor.
+  await page.fill('#riff-name', 'Feel Probe');
+  await page.click('#btn-save');
+  await page.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'saved', null, { timeout: 10000 });
+  const feelSavedId = await page.evaluate(() => window.__GRS__.state.currentId);
+  check(Boolean(feelSavedId), 'feel riff saved with id');
+  const savedRiffs = await apiRiffs();
+  const savedRec = savedRiffs.find((r) => r.id === feelSavedId);
+  check(savedRec && savedRec.steps[0].notes[0].velocity === 0.95 && savedRec.steps[0].notes[0].articulation === 'palmMute', `server stored feel fields (${JSON.stringify(savedRec?.steps[0].notes[0])})`);
+  check(savedRec.steps[1].notes[0].articulation === 'hammerOn' && savedRec.steps[2].notes[0].articulation === 'pullOff' && savedRec.steps[3].notes[0].articulation === 'slide', 'server stored legato articulations');
+  await page.reload({ waitUntil: 'load' });
+  await waitReady(page);
+  f = await feelOf();
+  check(f.notes[0][0].velocity === 0.95 && f.notes[0][0].articulation === 'palmMute', 'feel fields restored after reload');
+  check(f.notes[1][0].articulation === 'hammerOn' && f.notes[2][0].articulation === 'pullOff' && f.notes[3][0].articulation === 'slide', 'articulations restored after reload');
+  check(await page.locator('.tab-note[data-step="0"][data-string="2"]').getAttribute('data-mark') === 'PM', 'palm mute marker restored after reload');
+  // Remove the temporary record so later library tests start from an empty server.
+  await fetch(`${base}/api/riffs/${feelSavedId}`, { method: 'DELETE' });
+  await page.evaluate(() => window.__GRS__.refreshSaved());
+  check((await apiRiffs()).length === 0, 'temporary feel riff cleaned up');
+
+  // Audio: velocity, palm mute and legato articulations measurably shape the render.
+  const audio = await page.evaluate(async () => {
+    const G = window.__GRS__;
+    const sound = { preset: 'overdrive', gain: 0.78, distortion: 0.55, tone: 0.6, reverb: 0, delay: 0, sustain: 0.6 };
+    const metric = (channels, sr) => {
+      const x = channels[0];
+      const win = (t0, t1) => {
+        let s = 0; let n = 0; let hf = 0; let all = 0;
+        const a = Math.max(0, Math.round(t0 * sr)); const b = Math.min(x.length, Math.round(t1 * sr));
+        for (let i = a; i < b; i++) {
+          s += x[i] * x[i]; n++;
+          if (i > a) { const d = x[i] - x[i - 1]; hf += d * d; all += x[i] * x[i]; }
+        }
+        return { rms: Math.sqrt(s / Math.max(1, n)), hf: hf / (all || 1) };
+      };
+      let peak = 0; let sum = 0;
+      for (let i = 0; i < x.length; i++) { sum += x[i] * x[i]; if (Math.abs(x[i]) > peak) peak = Math.abs(x[i]); }
+      return {
+        peak, rms: Math.sqrt(sum / x.length),
+        early: win(0.07, 0.26), mid: win(0.26, 0.46), late: win(0.48, 0.64),
+      };
+    };
+    const render = async (steps, tail, tempo = 100) => {
+      const r = await G.renderRiffOffline({ name: 'feel-audio', tempo, timeSignature: '4/4', swing: 0, steps, sound }, { tail });
+      return metric(r.channels, r.sampleRate);
+    };
+    const soft = await render([{ duration: 1, notes: [{ string: 2, fret: 3, velocity: 0.2 }] }], 0.4);
+    const hard = await render([{ duration: 1, notes: [{ string: 2, fret: 3, velocity: 0.95 }] }], 0.4);
+    const picked = await render([{ duration: 1, notes: [{ string: 2, fret: 3 }] }], 0.2);
+    const palm = await render([{ duration: 1, notes: [{ string: 2, fret: 3, articulation: 'palmMute' }] }], 0.2);
+    const pickedRun = await render([3, 5, 3, 7].map((fret) => ({ duration: 0.5, notes: [{ string: 2, fret }] })), 0.3, 180);
+    const legatoRun = await render([
+      { duration: 0.5, notes: [{ string: 2, fret: 3 }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 5, articulation: 'hammerOn' }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 3, articulation: 'pullOff' }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 7, articulation: 'slide' }] },
+    ], 0.3, 180);
+    return { soft, hard, picked, palm, pickedRun, legatoRun };
+  });
+  check(audio.hard.early.rms > audio.soft.early.rms * 1.2, `hard picking is louder than soft (${audio.soft.early.rms.toFixed(3)} -> ${audio.hard.early.rms.toFixed(3)})`);
+  check(audio.hard.early.hf > audio.soft.early.hf * 1.3, `hard picking is brighter (${audio.soft.early.hf.toFixed(4)} -> ${audio.hard.early.hf.toFixed(4)})`);
+  check(audio.palm.early.rms > 0.02, `palm mute still has attack (${audio.palm.early.rms.toFixed(3)})`);
+  check(audio.palm.late.rms < audio.picked.late.rms * 0.1, `palm mute is tightly damped (${audio.picked.late.rms.toFixed(4)} -> ${audio.palm.late.rms.toFixed(4)})`);
+  check(audio.legatoRun.mid.hf < audio.pickedRun.mid.hf * 0.85, `legato run is softer/darker than picked run (${audio.pickedRun.mid.hf.toFixed(4)} -> ${audio.legatoRun.mid.hf.toFixed(4)})`);
+  check(audio.legatoRun.mid.rms > 0.02 && audio.pickedRun.mid.rms > 0.02, 'both runs are audible');
+  check(audio.hard.peak <= 0.995 && audio.picked.peak <= 0.995, 'feel renders do not clip');
+});
+
+// ===========================================================================
 // 5. Offline audio rendering: non-silence, pitch, preset tone, knobs, tempo
 // ===========================================================================
 const PRESET_KNOBS = {
@@ -856,6 +1040,101 @@ await step('count-in and metronome work during live playback', async () => {
   // Reset tempo for later tests.
   await page.fill('#tempo-input', '160');
   await page.evaluate(() => window.__GRS__.engine.stop());
+});
+
+// ===========================================================================
+// 6b. Live transport uses the same performance plan as offline WAV rendering
+// ===========================================================================
+await step('live playback schedules the same velocity and articulation plan as the offline WAV render', async () => {
+  const riff = {
+    name: 'Plan Probe', tempo: 200, timeSignature: '4/4', swing: 0,
+    steps: [
+      { duration: 0.5, notes: [{ string: 2, fret: 3, velocity: 0.3 }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 5, articulation: 'hammerOn', velocity: 0.85 }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 3, articulation: 'pullOff' }] },
+      { duration: 0.5, notes: [{ string: 2, fret: 7, articulation: 'slide' }] },
+      { duration: 0.5, notes: [{ string: 6, fret: 0, articulation: 'palmMute', velocity: 0.5 }] },
+      { duration: 0.5, notes: [{ string: 5, fret: 5, articulation: 'hammerOn' }] },
+    ],
+    sound: { preset: 'overdrive', gain: 0.78, distortion: 0.55, tone: 0.6, reverb: 0, delay: 0, sustain: 0.6 },
+  };
+  const playConfig = await page.evaluate(async (riff) => {
+    const G = window.__GRS__;
+    G.engine.stop();
+    G.applyLoadedDoc(riff, { dirty: true, cursor: null });
+    if (!G.engine.amp) await G.engine.ensureContext();
+    const synth = await import('/js/synth.js');
+    const tl = G.buildTimeline(riff.steps, { tempo: riff.tempo, speed: 1, swing: 0, timeSignature: riff.timeSignature });
+    const plan = synth.buildPerformancePlan(tl);
+    window.__planExpected = plan.flatMap((p, stepIndex) => p.notes.map((n) => ({
+      stepIndex, ...n, durationSec: tl.events[stepIndex].durationSec, startSec: tl.events[stepIndex].startSec,
+    })));
+    // triggerNote receives the audible subset; the stored plan keeps the resolution metadata too.
+    window.__planKeys = ['string', 'fret', 'midi', 'velocity', 'articulation', 'fromMidi', 'variation', 'legatoOut'];
+    window.__sessionPlanKeys = [...window.__planKeys, 'requestedArticulation', 'legato', 'stepIndex'];
+    window.__liveTriggers = [];
+    const amp = G.engine.amp;
+    const orig = amp.triggerNote.bind(amp);
+    window.__origTrigger = orig;
+    amp.triggerNote = (midi, when, dur, velocity, opts = {}) => {
+      window.__liveTriggers.push({ midi, when, dur, velocity, ...opts });
+      return orig(midi, when, dur, velocity, opts);
+    };
+    return { ...G.buildPlayConfig(), loop: false, countIn: false, metronome: false, speed: 1 };
+  }, riff);
+  await page.evaluate(async (cfg) => { await window.__GRS__.engine.play(cfg); }, playConfig);
+  await page.waitForFunction(() => window.__liveTriggers.length >= window.__planExpected.length, null, { timeout: 5000 });
+  const result = await page.evaluate(() => {
+    const G = window.__GRS__;
+    const expected = window.__planExpected;
+    const live = window.__liveTriggers.slice(0, expected.length);
+    const sess = G.engine.session;
+    const riffStart = sess ? sess.riffStart : null;
+    const sessionPlan = sess
+      ? sess.plan.flatMap((p, stepIndex) => p.notes.map((n) => ({ stepIndex, ...n })))
+      : [];
+    // Stop and restore the instrumented amp before comparing.
+    G.engine.stop();
+    if (window.__origTrigger) G.engine.amp.triggerNote = window.__origTrigger;
+    const mismatches = [];
+    for (let i = 0; i < expected.length; i++) {
+      const e = expected[i]; const a = live[i];
+      if (!a) { mismatches.push(`missing trigger ${i}`); continue; }
+      for (const k of window.__planKeys) {
+        const x = k === 'velocity' ? +Number(e[k]).toFixed(4) : e[k];
+        const y = k === 'velocity' ? +Number(a[k]).toFixed(4) : a[k];
+        if (x !== y) mismatches.push(`trigger ${i}.${k}: ${x} !== ${y}`);
+      }
+      if (a.midi !== e.midi) mismatches.push(`trigger ${i} midi`);
+      if (riffStart !== null && Math.abs((a.when - riffStart) - e.startSec) > 0.09) mismatches.push(`trigger ${i} onset offset ${(a.when - riffStart).toFixed(3)} vs ${e.startSec.toFixed(3)}`);
+      if (Math.abs(a.dur - e.durationSec) > 0.09) mismatches.push(`trigger ${i} duration ${a.dur.toFixed(3)} vs ${e.durationSec.toFixed(3)}`);
+    }
+    const planMismatches = [];
+    if (sessionPlan.length !== expected.length) planMismatches.push(`length ${sessionPlan.length} vs ${expected.length}`);
+    for (let i = 0; i < Math.min(sessionPlan.length, expected.length); i++) {
+      for (const k of window.__sessionPlanKeys) {
+        const x = k === 'velocity' ? +Number(expected[i][k]).toFixed(4) : expected[i][k];
+        const y = k === 'velocity' ? +Number(sessionPlan[i][k]).toFixed(4) : sessionPlan[i][k];
+        if (x !== y) planMismatches.push(`plan ${i}.${k}: ${x} !== ${y}`);
+      }
+    }
+    return {
+      liveCount: window.__liveTriggers.length, expectedCount: expected.length, mismatches, planMismatches,
+      sequence: expected.map((n) => `${n.midi}:${n.articulation}:${n.velocity.toFixed(2)}:v${n.variation}:from${n.fromMidi}`),
+      engineState: G.engine.getState(),
+    };
+  });
+  check(result.expectedCount === 6, `expected 6 planned notes (${result.expectedCount})`);
+  check(result.mismatches.length === 0, `live triggers match plan: ${result.mismatches.join('; ')}`);
+  check(result.planMismatches.length === 0, `live session plan matches offline plan: ${result.planMismatches.join('; ')}`);
+  check(result.engineState === 'stopped', 'engine stopped after plan capture');
+  // Sanity: the plan really did exercise hammer-on, pull-off, slide, palm mute, velocity and fallback.
+  check(result.sequence[0].startsWith('62:normal:0.30'), `soft picked note (${result.sequence[0]})`);
+  check(result.sequence[1].startsWith('64:hammerOn:0.85') && result.sequence[1].includes('from62'), `hammer-on up (${result.sequence[1]})`);
+  check(result.sequence[2].startsWith('62:pullOff:') && result.sequence[2].includes('from64'), `pull-off down (${result.sequence[2]})`);
+  check(result.sequence[3].startsWith('66:slide:') && result.sequence[3].includes('from62'), `slide from previous note (${result.sequence[3]})`);
+  check(result.sequence[4].startsWith('40:palmMute:0.50') && result.sequence[4].includes('fromnull'), `palm-muted note (${result.sequence[4]})`);
+  check(result.sequence[5].startsWith('50:normal:') && result.sequence[5].includes('fromnull'), `hammer-on without a previous note falls back to normal (${result.sequence[5]})`);
 });
 
 // ===========================================================================

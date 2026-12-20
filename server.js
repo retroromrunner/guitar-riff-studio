@@ -25,6 +25,7 @@ const MIME = {
 const PRESETS = ['clean', 'overdrive', 'distortion', 'bass'];
 const TIME_SIGNATURES = ['4/4', '3/4', '6/8'];
 const ALLOWED_DURATIONS = [0.25, 0.5, 1, 2];
+const ARTICULATIONS = ['normal', 'palmMute', 'hammerOn', 'pullOff', 'slide'];
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SCALES = ['major', 'naturalMinor', 'harmonicMinor', 'majorPentatonic', 'minorPentatonic', 'blues', 'dorian', 'mixolydian'];
 const CHORDS = ['none', 'major', 'minor'];
@@ -86,7 +87,15 @@ export function sanitizeRiff(input) {
         if (!Number.isInteger(fret) || fret < 0 || fret > 24) continue;
         if (seenStrings.has(string)) continue;
         seenStrings.add(string);
-        notes.push({ string, fret });
+        const note = { string, fret };
+        const velRaw = Number(n.velocity);
+        if (Number.isFinite(velRaw) && n.velocity !== null && n.velocity !== undefined) {
+          note.velocity = Math.round(clamp(velRaw, 0.05, 1) * 100) / 100;
+        }
+        if (ARTICULATIONS.includes(n.articulation) && n.articulation !== 'normal') {
+          note.articulation = n.articulation;
+        }
+        notes.push(note);
       }
     }
     notes.sort((a, b) => a.string - b.string);
