@@ -1,0 +1,7 @@
+# Runtime data (saved riffs live here on your machine)
+/data/
+
+# Node / tooling (the app has no npm dependencies; e2e tooling lives outside the repo)
+node_modules/
+*.log
+.DS_Store

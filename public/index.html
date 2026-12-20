@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0f13">
+  <meta name="description" content="Guitar Riff Studio — compose, play, edit and export original guitar riffs in your browser. Works offline.">
+  <title>Guitar Riff Studio</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand" aria-label="Guitar Riff Studio">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="40" height="40" role="img" aria-hidden="true">
+          <defs>
+            <linearGradient id="pickGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#e8590c"/>
+            </linearGradient>
+          </defs>
+          <path d="M24 4C13 4 5 14 5 25c0 9 8 19 19 19s19-10 19-19C43 14 35 4 24 4Z" fill="url(#pickGrad)"/>
+          <path d="M27 10 15 26h8l-2 12 12-17h-8l2-11Z" fill="#1b1006"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <span class="brand-title">Guitar Riff <em>Studio</em></span>
+        <span class="brand-sub">Tube-driven tab &amp; tone lab</span>
+      </div>
+    </div>
+
+    <div class="doc-info">
+      <label class="field name-field" for="riff-name">
+        <span class="field-label">Riff</span>
+        <input id="riff-name" name="riff-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" value="Untitled Riff">
+      </label>
+      <label class="field style-field" for="riff-style">
+        <span class="field-label">Style</span>
+        <select id="riff-style" name="riff-style">
+          <option value="Classic Rock">Classic Rock</option>
+          <option value="Blues">Blues</option>
+          <option value="Heavy Metal">Heavy Metal</option>
+          <option value="Punk Rock">Punk Rock</option>
+          <option value="Funk">Funk</option>
+          <option value="Alternative Rock">Alternative Rock</option>
+          <option value="Clean">Clean</option>
+          <option value="Other">Other</option>
+        </select>
+      </label>
+      <span id="save-status" class="save-status" role="status" aria-live="polite"><span class="status-dot"></span><span id="save-status-text">Loading…</span></span>
+    </div>
+
+    <div class="doc-actions" role="group" aria-label="Riff actions">
+      <button id="btn-new" class="btn" type="button" title="Start a new blank riff">New</button>
+      <button id="btn-save" class="btn btn-primary" type="button" title="Save riff to the library (Ctrl+S)">Save</button>
+      <button id="btn-save-as" class="btn" type="button" title="Save a copy under a new name">Save As</button>
+      <span class="action-divider" aria-hidden="true"></span>
+      <button id="btn-export-midi" class="btn" type="button" title="Download this riff as a Standard MIDI file">MIDI</button>
+      <button id="btn-export-wav" class="btn" type="button" title="Render the riff through the amp and download a WAV recording">WAV</button>
+      <button id="btn-toggle-theory" class="btn btn-ghost" type="button" aria-pressed="true" title="Show or hide the music theory panel">Theory</button>
+    </div>
+  </header>
+
+  <section class="transport" aria-label="Transport and rhythm controls">
+    <div class="transport-top">
+      <div class="transport-buttons" role="group" aria-label="Playback">
+        <button id="btn-play" class="btn transport-play" type="button" title="Play / pause (Space)"><span class="ico" aria-hidden="true">▶</span><span id="btn-play-label">Play</span></button>
+        <button id="btn-stop" class="btn transport-stop" type="button" title="Stop and return to the start"><span class="ico" aria-hidden="true">■</span><span>Stop</span></button>
+        <button id="btn-loop" class="toggle" type="button" aria-pressed="true" title="Loop playback (L)"><span class="led" aria-hidden="true"></span>Loop</button>
+        <button id="btn-countin" class="toggle" type="button" aria-pressed="false" title="One bar of clicks before recording starts"><span class="led" aria-hidden="true"></span>Count-in</button>
+        <button id="btn-metronome" class="toggle" type="button" aria-pressed="false" title="Metronome clicks during playback"><span class="led" aria-hidden="true"></span>Metronome</button>
+      </div>
+      <div class="transport-display" aria-live="off">
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+        <div class="transport-status-row">
+          <span id="transport-status" class="transport-status">Ready</span>
+          <span id="transport-position" class="transport-position"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="transport-controls">
+      <div class="tr-group tempo-group">
+        <span class="tr-label">Tempo</span>
+        <div class="tempo-row">
+          <button id="btn-tempo-down" class="mini-btn" type="button" aria-label="Decrease tempo by 1 BPM">−</button>
+          <div class="tempo-display">
+            <input id="tempo-input" type="number" min="40" max="240" step="1" inputmode="numeric" aria-label="Tempo in beats per minute" value="108">
+            <span class="tempo-unit">BPM</span>
+          </div>
+          <button id="btn-tempo-up" class="mini-btn" type="button" aria-label="Increase tempo by 1 BPM">+</button>
+          <input id="tempo-slider" class="range tempo-range" type="range" min="40" max="240" step="1" value="108" aria-label="Tempo slider">
+        </div>
+        <span id="tempo-effective" class="tr-hint"></span>
+      </div>
+
+      <div class="tr-group">
+        <span class="tr-label">Time signature</span>
+        <div id="timesig-buttons" class="segmented" role="group" aria-label="Time signature">
+          <button type="button" data-timesig="4/4" aria-pressed="true">4/4</button>
+          <button type="button" data-timesig="3/4" aria-pressed="false">3/4</button>
+          <button type="button" data-timesig="6/8" aria-pressed="false">6/8</button>
+        </div>
+        <span id="timesig-hint" class="tr-hint">4 beats per bar</span>
+      </div>
+
+      <div class="tr-group swing-group">
+        <span class="tr-label">Swing <output id="swing-value" for="swing-slider">0%</output></span>
+        <input id="swing-slider" class="range" type="range" min="0" max="100" step="1" value="0" aria-label="Swing amount">
+        <span id="swing-hint" class="tr-hint">Straight eighths</span>
+      </div>
+
+      <div class="tr-group speed-group">
+        <span class="tr-label">Playback speed</span>
+        <select id="speed-select" class="select" aria-label="Playback speed">
+          <option value="0.5">50% — half speed</option>
+          <option value="0.75">75% — practice</option>
+          <option value="0.9">90%</option>
+          <option value="1" selected>100% — original</option>
+          <option value="1.1">110%</option>
+          <option value="1.25">125%</option>
+          <option value="1.5">150% — push it</option>
+        </select>
+        <span id="speed-hint" class="tr-hint">Plays at 108 BPM</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="amp-rack panel" aria-label="Amp, instrument and effects">
+    <div class="amp-head">
+      <div class="amp-title">
+        <span class="panel-kicker">Amplifier</span>
+        <h2>Instrument &amp; Tone</h2>
+      </div>
+      <div id="preset-buttons" class="preset-buttons" role="group" aria-label="Instrument preset">
+        <button type="button" class="preset-btn" data-preset="clean" aria-pressed="false"><span class="preset-name">Clean</span><span class="preset-sub">Electric</span></button>
+        <button type="button" class="preset-btn" data-preset="overdrive" aria-pressed="false"><span class="preset-name">Overdrive</span><span class="preset-sub">Tube crunch</span></button>
+        <button type="button" class="preset-btn" data-preset="distortion" aria-pressed="false"><span class="preset-name">Distortion</span><span class="preset-sub">High gain</span></button>
+        <button type="button" class="preset-btn" data-preset="bass" aria-pressed="false"><span class="preset-name">Bass</span><span class="preset-sub">Sub weight</span></button>
+      </div>
+      <p id="preset-blurb" class="preset-blurb"></p>
+    </div>
+    <div id="knob-rack" class="knob-rack" role="group" aria-label="Amp and effect knobs">
+      <label class="knob" data-knob="gain">
+        <span class="knob-name">Gain</span>
+        <span class="knob-dial"><input id="knob-gain" type="range" min="0" max="100" step="1" value="78" aria-label="Gain"><span class="knob-pointer" aria-hidden="true"></span></span>
+        <output class="knob-value" for="knob-gain">78%</output>
+      </label>
+      <label class="knob" data-knob="distortion">
+        <span class="knob-name">Distortion</span>
+        <span class="knob-dial"><input id="knob-distortion" type="range" min="0" max="100" step="1" value="12" aria-label="Distortion"><span class="knob-pointer" aria-hidden="true"></span></span>
+        <output class="knob-value" for="knob-distortion">12%</output>
+      </label>
+      <label class="knob" data-knob="tone">
+        <span class="knob-name">Tone</span>
+        <span class="knob-dial"><input id="knob-tone" type="range" min="0" max="100" step="1" value="68" aria-label="Tone"><span class="knob-pointer" aria-hidden="true"></span></span>
+        <output class="knob-value" for="knob-tone">68%</output>
+      </label>
+      <label class="knob" data-knob="reverb">
+        <span class="knob-name">Reverb</span>
+        <span class="knob-dial"><input id="knob-reverb" type="range" min="0" max="100" step="1" value="22" aria-label="Reverb"><span class="knob-pointer" aria-hidden="true"></span></span>
+        <output class="knob-value" for="knob-reverb">22%</output>
+      </label>
+      <label class="knob" data-knob="delay">
+        <span class="knob-name">Delay</span>
+        <span class="knob-dial"><input id="knob-delay" type="range" min="0" max="100" step="1" value="12" aria-label="Delay"><span class="knob-pointer" aria-hidden="true"></span></span>
+        <output class="knob-value" for="knob-delay">12%</output>
+      </label>
+      <label class="knob" data-knob="sustain">
+        <span class="knob-name">Sustain</span>
+        <span class="knob-dial"><input id="knob-sustain" type="range" min="0" max="100" step="1" value="55" aria-label="Sustain"><span class="knob-pointer" aria-hidden="true"></span></span>
+        <output class="knob-value" for="knob-sustain">55%</output>
+      </label>
+      <button id="btn-preview-tone" class="btn btn-ghost preview-btn" type="button" title="Audition the current tone with a chord">Audition tone</button>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <div class="editor-col">
+      <section class="panel fretboard-panel" aria-label="Guitar fretboard">
+        <div class="panel-head">
+          <div>
+            <span class="panel-kicker">Standard tuning · E A D G B E</span>
+            <h2>Fretboard</h2>
+          </div>
+          <div id="fret-readout" class="fret-readout" role="status" aria-live="polite">Hover or click a fret to inspect its pitch.</div>
+        </div>
+        <div class="fb-legend" aria-label="Fretboard legend">
+          <span class="lg lg-root">Root</span>
+          <span class="lg lg-scale">In scale</span>
+          <span class="lg lg-chord">Chord tone</span>
+          <span class="lg lg-selected">Selected note</span>
+          <span class="lg lg-used">Used in riff</span>
+          <span class="lg-hint">Scroll sideways for frets 13–24 →</span>
+        </div>
+        <div id="fretboard-wrap" class="fretboard-wrap"></div>
+      </section>
+
+      <section class="panel tab-panel" aria-label="Tablature editor">
+        <div class="panel-head">
+          <div>
+            <span class="panel-kicker">Six-string tablature</span>
+            <h2>Riff Editor</h2>
+          </div>
+          <div class="editor-toolbar" role="toolbar" aria-label="Editor tools">
+            <div class="toolbar-row">
+              <span class="toolbar-label">Note length</span>
+              <div id="duration-buttons" class="segmented duration-buttons" role="group" aria-label="Note duration">
+                <button type="button" data-duration="0.25" aria-pressed="false" title="Sixteenth note">1/16</button>
+                <button type="button" data-duration="0.5" aria-pressed="false" title="Eighth note">1/8</button>
+                <button type="button" data-duration="1" aria-pressed="false" title="Quarter note">1/4</button>
+                <button type="button" data-duration="2" aria-pressed="false" title="Half note">1/2</button>
+              </div>
+              <label class="check auto-advance" title="After writing a note into a new step, stay at the end so the next fret starts a new step. Shift-click keeps adding to the same step.">
+                <input id="auto-advance" type="checkbox" checked>
+                <span>Auto-advance</span>
+              </label>
+            </div>
+            <div class="toolbar-row">
+              <button id="btn-new-step" class="tool-btn" type="button" title="Start a new step at the end (N)">+ New step</button>
+              <button id="btn-rest" class="tool-btn" type="button" title="Add a rest, or turn the selected step into a rest (R)">Rest</button>
+              <button id="btn-insert-step" class="tool-btn" type="button" title="Insert an empty step after the selected step (I)">Insert step</button>
+              <button id="btn-delete-step" class="tool-btn" type="button" title="Delete the selected step or section (Shift+Delete)">Delete step</button>
+              <span class="toolbar-sep" aria-hidden="true"></span>
+              <button id="btn-copy" class="tool-btn" type="button" title="Copy the selected section, selected step, or whole riff (Ctrl+C)">Copy</button>
+              <button id="btn-paste" class="tool-btn" type="button" title="Paste copied steps after the selection (Ctrl+V)">Paste</button>
+              <span class="toolbar-sep" aria-hidden="true"></span>
+              <button id="btn-undo" class="tool-btn" type="button" title="Undo (Ctrl+Z)">Undo</button>
+              <button id="btn-redo" class="tool-btn" type="button" title="Redo (Ctrl+Shift+Z)">Redo</button>
+              <button id="btn-remove-note" class="tool-btn danger" type="button" title="Remove the selected note (Delete)">Remove note</button>
+            </div>
+          </div>
+        </div>
+        <div id="tab-wrap" class="tab-wrap"></div>
+        <p id="editor-hint" class="editor-hint">
+          Click a fret to write a note into the selected step. Shift-click a fret to build a chord. Shift-click steps in the tab to select a section for copying; click a fret number to select it, Delete to remove it.
+        </p>
+      </section>
+    </div>
+
+    <aside class="side-col">
+      <section id="theory-panel" class="panel theory-panel" aria-label="Music theory helper">
+        <div class="panel-head">
+          <div>
+            <span class="panel-kicker">Optional helper</span>
+            <h2>Music Theory</h2>
+          </div>
+          <button id="btn-hide-theory" class="btn btn-ghost btn-small" type="button">Hide</button>
+        </div>
+        <div id="theory-body" class="theory-body">
+          <div class="theory-grid">
+            <label class="field" for="theory-root">
+              <span class="field-label">Root note</span>
+              <select id="theory-root" class="select"></select>
+            </label>
+            <label class="field" for="theory-scale">
+              <span class="field-label">Scale</span>
+              <select id="theory-scale" class="select"></select>
+            </label>
+            <label class="field" for="theory-chord">
+              <span class="field-label">Chord overlay</span>
+              <select id="theory-chord" class="select"></select>
+            </label>
+          </div>
+          <div class="theory-toggles">
+            <label class="switch"><input id="theory-highlight" type="checkbox" checked><span class="switch-track" aria-hidden="true"></span><span>Highlight scale</span></label>
+            <label class="switch"><input id="theory-restrict" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span>Lock notes to scale</span></label>
+          </div>
+          <div class="theory-info">
+            <div class="theory-line"><span class="theory-key">Scale tones</span><div id="scale-notes" class="note-chips"></div></div>
+            <div class="theory-line"><span class="theory-key">Chord tones</span><div id="chord-notes" class="note-chips"></div></div>
+            <div id="theory-summary" class="theory-summary"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel library-panel" aria-label="Riff library">
+        <div class="panel-head">
+          <div>
+            <span class="panel-kicker">Original compositions</span>
+            <h2>Riff Library</h2>
+          </div>
+          <div class="lib-tabs segmented" role="tablist" aria-label="Library view">
+            <button id="lib-tab-examples" type="button" role="tab" aria-selected="true" data-libtab="examples">Examples</button>
+            <button id="lib-tab-saved" type="button" role="tab" aria-selected="false" data-libtab="saved">My riffs <span id="saved-count" class="count-badge">0</span></button>
+          </div>
+        </div>
+        <div id="library-body" class="library-body"></div>
+        <div class="lib-footer">
+          <span id="lib-sync" class="tr-hint">Checking local storage…</span>
+          <button id="btn-refresh-saved" class="btn btn-ghost btn-small" type="button">Refresh</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="app-footer">
+    <span><kbd>Space</kbd> play / pause</span>
+    <span><kbd>Shift</kbd>+click fret = chord</span>
+    <span><kbd>N</kbd> new step</span>
+    <span><kbd>R</kbd> rest</span>
+    <span><kbd>I</kbd> insert</span>
+    <span><kbd>L</kbd> loop</span>
+    <span><kbd>Shift</kbd>+click step = select section</span>
+    <span><kbd>Delete</kbd> remove selected note</span>
+    <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> undo</span>
+    <span class="footer-offline">Riffs save to JSON on the local server and mirror to this device for offline use.</span>
+  </footer>
+</div>
+
+<dialog id="save-as-dialog" class="modal">
+  <form id="save-as-form" method="dialog">
+    <h3>Save As New Riff</h3>
+    <p class="modal-sub">Keep the current riff as it is and store a brand-new copy in your library.</p>
+    <label class="field" for="save-as-name">
+      <span class="field-label">Riff name</span>
+      <input id="save-as-name" type="text" maxlength="80" autocomplete="off" required>
+    </label>
+    <div class="modal-actions">
+      <button id="save-as-cancel" type="button" class="btn">Cancel</button>
+      <button id="save-as-confirm" type="submit" class="btn btn-primary">Save Copy</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+<noscript><p class="noscript">Guitar Riff Studio needs JavaScript and the Web Audio API to make sound.</p></noscript>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>
