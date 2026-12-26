@@ -4,6 +4,7 @@ A complete, offline-capable guitar riff workshop that runs entirely in the brows
 
 Write riffs on a six-string fretboard (frets 0–24) or edit the tab directly, audition clean / overdrive / distortion / bass tones with a six-knob amp, practise with a swing-capable metronome and count-in, check your notes against a scale/chord helper, load original riffs in six styles, and export MIDI or WAV — all from one dark studio screen.
 
+![Screenshot Guitar Riff Studio](guitar-riff-studio.png)
 ---
 
 ## Quick start
