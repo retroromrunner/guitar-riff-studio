@@ -3,5 +3,6 @@
 
 # Node / tooling (the app has no npm dependencies; e2e tooling lives outside the repo)
 node_modules/
+.netlify/
 *.log
 .DS_Store

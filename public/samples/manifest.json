@@ -1,0 +1,817 @@
+{
+  "version": 1,
+  "generatedBy": "scripts/build-samples.mjs",
+  "sampleRate": 44100,
+  "bits": 16,
+  "channels": 1,
+  "description": "Compact CC0 recordings used by the optional sample-based instrument engine. Direct (unprocessed) recordings meant to feed the existing amp chain.",
+  "banks": {
+    "guitar": {
+      "label": "Electric guitar — bridge pickup, direct",
+      "source": "FreePats Electric Guitar FSBS (direct)",
+      "sourceUrl": "https://github.com/freepats/electric-guitar-FSBS-direct",
+      "license": "CC0-1.0",
+      "licenseFile": "guitar/LICENSE.txt",
+      "readmeFile": "guitar/README.txt",
+      "gain": 1,
+      "maxShiftSemitones": 7,
+      "notes": [
+        {
+          "midi": 40,
+          "name": "E2",
+          "tuningCents": 4.91,
+          "samples": [
+            {
+              "file": "guitar/g40_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.2218,
+              "tuningCents": 2.93,
+              "tuningScore": 0.992,
+              "measuredHz": 82.55
+            },
+            {
+              "file": "guitar/g40_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.2156,
+              "tuningCents": 6.9,
+              "tuningScore": 0.995,
+              "measuredHz": 82.74
+            }
+          ]
+        },
+        {
+          "midi": 45,
+          "name": "A2",
+          "tuningCents": 9.85,
+          "samples": [
+            {
+              "file": "guitar/g45_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.2285,
+              "tuningCents": 10.45,
+              "tuningScore": 0.986,
+              "measuredHz": 110.67
+            },
+            {
+              "file": "guitar/g45_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1815,
+              "tuningCents": 9.25,
+              "tuningScore": 0.978,
+              "measuredHz": 110.59
+            }
+          ]
+        },
+        {
+          "midi": 48,
+          "name": "C3",
+          "tuningCents": 5.29,
+          "samples": [
+            {
+              "file": "guitar/g48_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1426,
+              "tuningCents": 3.46,
+              "tuningScore": 0.996,
+              "measuredHz": 131.07
+            },
+            {
+              "file": "guitar/g48_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1362,
+              "tuningCents": 7.13,
+              "tuningScore": 0.995,
+              "measuredHz": 131.35
+            }
+          ]
+        },
+        {
+          "midi": 50,
+          "name": "D3",
+          "tuningCents": 1.74,
+          "samples": [
+            {
+              "file": "guitar/g50_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1919,
+              "tuningCents": -0.14,
+              "tuningScore": 0.999,
+              "measuredHz": 146.82
+            },
+            {
+              "file": "guitar/g50_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1901,
+              "tuningCents": 3.62,
+              "tuningScore": 0.998,
+              "measuredHz": 147.14
+            }
+          ]
+        },
+        {
+          "midi": 52,
+          "name": "E3",
+          "tuningCents": 6.99,
+          "samples": [
+            {
+              "file": "guitar/g52_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1396,
+              "tuningCents": 6.12,
+              "tuningScore": 0.998,
+              "measuredHz": 165.4
+            },
+            {
+              "file": "guitar/g52_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1552,
+              "tuningCents": 7.86,
+              "tuningScore": 0.998,
+              "measuredHz": 165.56
+            }
+          ]
+        },
+        {
+          "midi": 55,
+          "name": "G3",
+          "tuningCents": 1.59,
+          "samples": [
+            {
+              "file": "guitar/g55_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1409,
+              "tuningCents": -1.71,
+              "tuningScore": 0.997,
+              "measuredHz": 195.8
+            },
+            {
+              "file": "guitar/g55_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1368,
+              "tuningCents": 4.9,
+              "tuningScore": 0.998,
+              "measuredHz": 196.55
+            }
+          ]
+        },
+        {
+          "midi": 59,
+          "name": "B3",
+          "tuningCents": 1.53,
+          "samples": [
+            {
+              "file": "guitar/g59_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1256,
+              "tuningCents": 0.95,
+              "tuningScore": 0.993,
+              "measuredHz": 247.08
+            },
+            {
+              "file": "guitar/g59_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.0891,
+              "tuningCents": 2.1,
+              "tuningScore": 0.996,
+              "measuredHz": 247.24
+            }
+          ]
+        },
+        {
+          "midi": 61,
+          "name": "C#4",
+          "tuningCents": 1.51,
+          "samples": [
+            {
+              "file": "guitar/g61_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.0803,
+              "tuningCents": 1.16,
+              "tuningScore": 1,
+              "measuredHz": 277.37
+            },
+            {
+              "file": "guitar/g61_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.0705,
+              "tuningCents": 1.87,
+              "tuningScore": 0.999,
+              "measuredHz": 277.48
+            }
+          ]
+        },
+        {
+          "midi": 64,
+          "name": "E4",
+          "tuningCents": -1.24,
+          "samples": [
+            {
+              "file": "guitar/g64_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1511,
+              "tuningCents": -0.99,
+              "tuningScore": 1,
+              "measuredHz": 329.44
+            },
+            {
+              "file": "guitar/g64_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.0871,
+              "tuningCents": -1.49,
+              "tuningScore": 1,
+              "measuredHz": 329.34
+            }
+          ]
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "tuningCents": 0.75,
+          "samples": [
+            {
+              "file": "guitar/g67_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1173,
+              "tuningCents": 0.64,
+              "tuningScore": 0.996,
+              "measuredHz": 392.14
+            },
+            {
+              "file": "guitar/g67_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1262,
+              "tuningCents": 0.86,
+              "tuningScore": 0.997,
+              "measuredHz": 392.19
+            }
+          ]
+        },
+        {
+          "midi": 71,
+          "name": "B4",
+          "tuningCents": 0.79,
+          "samples": [
+            {
+              "file": "guitar/g71_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1325,
+              "tuningCents": 0.68,
+              "tuningScore": 0.998,
+              "measuredHz": 494.08
+            },
+            {
+              "file": "guitar/g71_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1309,
+              "tuningCents": 0.9,
+              "tuningScore": 0.998,
+              "measuredHz": 494.14
+            }
+          ]
+        },
+        {
+          "midi": 74,
+          "name": "D5",
+          "tuningCents": 3.8,
+          "samples": [
+            {
+              "file": "guitar/g74_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1638,
+              "tuningCents": 3.77,
+              "tuningScore": 1,
+              "measuredHz": 588.61
+            },
+            {
+              "file": "guitar/g74_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.15,
+              "tuningCents": 3.82,
+              "tuningScore": 1,
+              "measuredHz": 588.63
+            }
+          ]
+        },
+        {
+          "midi": 77,
+          "name": "F5",
+          "tuningCents": 2.71,
+          "samples": [
+            {
+              "file": "guitar/g77_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1368,
+              "tuningCents": 2.53,
+              "tuningScore": 1,
+              "measuredHz": 699.48
+            },
+            {
+              "file": "guitar/g77_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1844,
+              "tuningCents": 2.88,
+              "tuningScore": 1,
+              "measuredHz": 699.62
+            }
+          ]
+        },
+        {
+          "midi": 80,
+          "name": "G#5",
+          "tuningCents": 1.07,
+          "samples": [
+            {
+              "file": "guitar/g80_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1966,
+              "tuningCents": 0.25,
+              "tuningScore": 1,
+              "measuredHz": 830.73
+            },
+            {
+              "file": "guitar/g80_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1814,
+              "tuningCents": 1.89,
+              "tuningScore": 1,
+              "measuredHz": 831.52
+            }
+          ]
+        },
+        {
+          "midi": 85,
+          "name": "C#6",
+          "tuningCents": -2.18,
+          "samples": [
+            {
+              "file": "guitar/g85_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.1027,
+              "tuningCents": -1.5,
+              "tuningScore": 0.999,
+              "measuredHz": 1107.77
+            },
+            {
+              "file": "guitar/g85_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 2,
+              "peak": 0.9,
+              "rms": 0.0826,
+              "tuningCents": -2.85,
+              "tuningScore": 0.999,
+              "measuredHz": 1106.91
+            }
+          ]
+        }
+      ]
+    },
+    "bass": {
+      "label": "Electric bass — finger, direct",
+      "source": "Karoryfer Growlybass (Squier Jazz Bass)",
+      "sourceUrl": "https://github.com/sfzinstruments/karoryfer.growlybass",
+      "license": "CC0-1.0",
+      "licenseFile": "bass/LICENSE.txt",
+      "readmeFile": "bass/README.txt",
+      "gain": 1,
+      "maxShiftSemitones": 7,
+      "notes": [
+        {
+          "midi": 25,
+          "name": "C#1",
+          "tuningCents": 17.84,
+          "samples": [
+            {
+              "file": "bass/b25_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.065,
+              "tuningCents": 16.93,
+              "tuningScore": 0.932,
+              "measuredHz": 34.99
+            },
+            {
+              "file": "bass/b25_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0677,
+              "tuningCents": 18.76,
+              "tuningScore": 0.921,
+              "measuredHz": 35.03
+            }
+          ]
+        },
+        {
+          "midi": 28,
+          "name": "E1",
+          "tuningCents": 29.39,
+          "samples": [
+            {
+              "file": "bass/b28_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1005,
+              "tuningCents": 29.05,
+              "tuningScore": 0.975,
+              "measuredHz": 41.9
+            },
+            {
+              "file": "bass/b28_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0887,
+              "tuningCents": 29.73,
+              "tuningScore": 0.97,
+              "measuredHz": 41.92
+            }
+          ]
+        },
+        {
+          "midi": 30,
+          "name": "F#1",
+          "tuningCents": 8.51,
+          "samples": [
+            {
+              "file": "bass/b30_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0584,
+              "tuningCents": 8.95,
+              "tuningScore": 0.941,
+              "measuredHz": 46.49
+            },
+            {
+              "file": "bass/b30_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0593,
+              "tuningCents": 8.06,
+              "tuningScore": 0.954,
+              "measuredHz": 46.47
+            }
+          ]
+        },
+        {
+          "midi": 33,
+          "name": "A1",
+          "tuningCents": -2.92,
+          "samples": [
+            {
+              "file": "bass/b33_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0587,
+              "tuningCents": -1.32,
+              "tuningScore": 0.968,
+              "measuredHz": 54.96
+            },
+            {
+              "file": "bass/b33_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0525,
+              "tuningCents": -4.52,
+              "tuningScore": 0.954,
+              "measuredHz": 54.86
+            }
+          ]
+        },
+        {
+          "midi": 36,
+          "name": "C2",
+          "tuningCents": -9.06,
+          "samples": [
+            {
+              "file": "bass/b36_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0466,
+              "tuningCents": -5.03,
+              "tuningScore": 0.965,
+              "measuredHz": 65.22
+            },
+            {
+              "file": "bass/b36_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0422,
+              "tuningCents": -13.09,
+              "tuningScore": 0.888,
+              "measuredHz": 64.91
+            }
+          ]
+        },
+        {
+          "midi": 39,
+          "name": "D#2",
+          "tuningCents": 3.38,
+          "samples": [
+            {
+              "file": "bass/b39_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0744,
+              "tuningCents": 1.94,
+              "tuningScore": 0.982,
+              "measuredHz": 77.87
+            },
+            {
+              "file": "bass/b39_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0792,
+              "tuningCents": 4.83,
+              "tuningScore": 0.976,
+              "measuredHz": 78
+            }
+          ]
+        },
+        {
+          "midi": 42,
+          "name": "F#2",
+          "tuningCents": 4.69,
+          "samples": [
+            {
+              "file": "bass/b42_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0589,
+              "tuningCents": 1.51,
+              "tuningScore": 0.962,
+              "measuredHz": 92.58
+            },
+            {
+              "file": "bass/b42_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0622,
+              "tuningCents": 7.87,
+              "tuningScore": 0.967,
+              "measuredHz": 92.92
+            }
+          ]
+        },
+        {
+          "midi": 45,
+          "name": "A2",
+          "tuningCents": 2.46,
+          "samples": [
+            {
+              "file": "bass/b45_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0722,
+              "tuningCents": 3.78,
+              "tuningScore": 0.981,
+              "measuredHz": 110.24
+            },
+            {
+              "file": "bass/b45_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0743,
+              "tuningCents": 1.14,
+              "tuningScore": 0.975,
+              "measuredHz": 110.07
+            }
+          ]
+        },
+        {
+          "midi": 48,
+          "name": "C3",
+          "tuningCents": 9.57,
+          "samples": [
+            {
+              "file": "bass/b48_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0904,
+              "tuningCents": 11.52,
+              "tuningScore": 0.993,
+              "measuredHz": 131.69
+            },
+            {
+              "file": "bass/b48_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0881,
+              "tuningCents": 7.61,
+              "tuningScore": 0.993,
+              "measuredHz": 131.39
+            }
+          ]
+        },
+        {
+          "midi": 51,
+          "name": "D#3",
+          "tuningCents": 3.92,
+          "samples": [
+            {
+              "file": "bass/b51_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1248,
+              "tuningCents": 8.05,
+              "tuningScore": 0.996,
+              "measuredHz": 156.29
+            },
+            {
+              "file": "bass/b51_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.086,
+              "tuningCents": -0.21,
+              "tuningScore": 0.995,
+              "measuredHz": 155.54
+            }
+          ]
+        },
+        {
+          "midi": 54,
+          "name": "F#3",
+          "tuningCents": -7.04,
+          "samples": [
+            {
+              "file": "bass/b54_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0982,
+              "tuningCents": -6.86,
+              "tuningScore": 0.998,
+              "measuredHz": 184.27
+            },
+            {
+              "file": "bass/b54_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0892,
+              "tuningCents": -7.22,
+              "tuningScore": 0.995,
+              "measuredHz": 184.23
+            }
+          ]
+        },
+        {
+          "midi": 57,
+          "name": "A3",
+          "tuningCents": 1.81,
+          "samples": [
+            {
+              "file": "bass/b57_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1193,
+              "tuningCents": 4.6,
+              "tuningScore": 0.998,
+              "measuredHz": 220.59
+            },
+            {
+              "file": "bass/b57_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.0975,
+              "tuningCents": -0.97,
+              "tuningScore": 0.99,
+              "measuredHz": 219.88
+            }
+          ]
+        },
+        {
+          "midi": 60,
+          "name": "C4",
+          "tuningCents": 4.98,
+          "samples": [
+            {
+              "file": "bass/b60_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1197,
+              "tuningCents": 5.14,
+              "tuningScore": 1,
+              "measuredHz": 262.4
+            },
+            {
+              "file": "bass/b60_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1119,
+              "tuningCents": 4.81,
+              "tuningScore": 0.999,
+              "measuredHz": 262.35
+            }
+          ]
+        },
+        {
+          "midi": 63,
+          "name": "D#4",
+          "tuningCents": 8.22,
+          "samples": [
+            {
+              "file": "bass/b63_rr1.wav",
+              "roundRobin": 1,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1441,
+              "tuningCents": 7.78,
+              "tuningScore": 1,
+              "measuredHz": 312.53
+            },
+            {
+              "file": "bass/b63_rr2.wav",
+              "roundRobin": 2,
+              "durationSec": 1.8,
+              "peak": 0.9,
+              "rms": 0.1347,
+              "tuningCents": 8.66,
+              "tuningScore": 0.999,
+              "measuredHz": 312.69
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
