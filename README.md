@@ -1,5 +1,7 @@
 # Guitar Riff Studio
 
+[![Netlify Status](https://api.netlify.com/api/v1/badges/f010053d-bdf8-4e30-adec-3984472fa7bb/deploy-status)](https://app.netlify.com/projects/guitar-riff-studio/deploys)
+
 A complete, offline-capable guitar riff workshop that runs entirely in the browser with **zero runtime dependencies**: a tiny Node.js HTTP server stores your riffs as JSON, and a vanilla HTML/CSS/JS single-page app synthesises every sound live with the Web Audio API (no audio files, samples, CDNs, frameworks or build step).
 
 Write riffs on a six-string fretboard (frets 0–24) or edit the tab directly, audition clean / overdrive / distortion / bass tones with a six-knob amp, practise with a swing-capable metronome and count-in, check your notes against a scale/chord helper, load original riffs in six styles, and export MIDI or WAV — all from one dark studio screen.
